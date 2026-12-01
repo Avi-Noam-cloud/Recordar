@@ -63,11 +63,61 @@ object WearRecorder {
 
     fun syncInBackground(context: Context) {
         val app = context.applicationContext
-        scope.launch { syncPending(app) }
+        scope.launch {
+            syncPending(app)
+            retryUntilSent(app)
+        }
+    }
+
+    /**
+     * A recording that was cut off (battery died, watch restarted, app killed) is left as a
+     * ".wav.part" file whose header still says zero bytes. Give it a correct header and move it
+     * into the outbox so it is sent like any other recording instead of being lost.
+     */
+    fun recoverInterrupted(context: Context) {
+        if (state.value.isRecording) return
+        outbox(context).listFiles { f -> f.isFile && f.name.endsWith(".wav.part") }?.forEach { part ->
+            runCatching {
+                val dataBytes = (part.length() - 44).coerceAtLeast(0) and 1L.inv()
+                if (dataBytes <= 16_000 * 2L) { // under one second of 16 kHz mono audio
+                    part.delete()
+                    return@runCatching
+                }
+                val size = dataBytes.coerceAtMost(Int.MAX_VALUE.toLong() - 44).toInt()
+                RandomAccessFile(part, "rw").use { raf ->
+                    raf.seek(4); raf.write(intLe(36 + size))
+                    raf.seek(40); raf.write(intLe(size))
+                }
+                part.renameTo(File(part.parentFile, part.name.removeSuffix(".part")))
+                Log.i(TAG, "recovered interrupted recording ${part.name} ($dataBytes bytes)")
+            }.onFailure { Log.e(TAG, "could not recover ${part.name}", it) }
+        }
+    }
+
+    private fun intLe(v: Int): ByteArray =
+        byteArrayOf((v and 0xFF).toByte(), ((v shr 8) and 0xFF).toByte(), ((v shr 16) and 0xFF).toByte(), ((v shr 24) and 0xFF).toByte())
+
+    @Volatile private var retrying = false
+
+    /** Keeps trying while recordings are still waiting, so one missed connection does not strand them. */
+    suspend fun retryUntilSent(context: Context) {
+        if (retrying) return
+        retrying = true
+        try {
+            var attempts = 0
+            while (attempts < 60 && pending(context).isNotEmpty()) {
+                kotlinx.coroutines.delay(60_000L)
+                if (!state.value.isRecording) syncPending(context)
+                attempts++
+            }
+        } finally {
+            retrying = false
+        }
     }
 
     /** Sends every finished recording to the paired phone. Files stay on the watch until the phone has them. */
     suspend fun syncPending(context: Context) = syncMutex.withLock {
+        recoverInterrupted(context)
         val files = pending(context)
         update { it.copy(waitingToSync = files.size) }
         if (files.isEmpty()) return@withLock
@@ -217,6 +267,7 @@ class WearRecordingService : Service() {
             WearRecorder.syncPending(applicationContext)
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
+            WearRecorder.syncInBackground(applicationContext)
         }
     }
 

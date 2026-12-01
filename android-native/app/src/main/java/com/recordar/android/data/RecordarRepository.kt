@@ -224,12 +224,17 @@ class RecordarRepository(
 
     suspend fun deleteRecording(uid: String, recordingId: String) {
         val recRef = db.collection("users").document(uid).collection("recordings").document(recordingId)
-        val chunks = recRef.collection("audioChunks").get().await()
-        for (chunk in chunks.documents) {
-            chunk.reference.delete().await()
+        // The security rules reject a chunk listing that is not filtered by owner, so an
+        // unfiltered query here fails the whole delete with PERMISSION_DENIED.
+        val chunks = recRef.collection("audioChunks").whereEqualTo("ownerId", uid).get().await()
+        chunks.documents.chunked(400).forEach { group ->
+            val batch = db.batch()
+            group.forEach { batch.delete(it.reference) }
+            batch.commit().await()
         }
         recRef.delete().await()
         localAudioFile(recordingId).delete()
+        File(context.cacheDir, "upload_${sanitizeId(recordingId)}.m4a").delete()
     }
 
     /** Copies a finished recording into the playback cache so it can be played right away. */

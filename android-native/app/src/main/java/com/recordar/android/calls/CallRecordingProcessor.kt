@@ -67,10 +67,15 @@ object CallRecordingProcessor {
     ): Boolean = withContext(Dispatchers.IO) {
         val dataBytes = source.length() - HEADER_BYTES
         val durationSec = dataBytes.toDouble() / AudioCaptureEngine.BYTES_PER_SEC
-        if (durationSec < MIN_CALL_SECONDS) {
+        // Calls under three seconds are misdials. A watch recording was made on purpose, so keep
+        // anything the watch chose to send instead of dropping a short note without a trace.
+        val minSeconds = if (kind == Kind.WATCH) 0.5 else MIN_CALL_SECONDS
+        if (durationSec < minSeconds) {
+            Log.w(TAG, "dropping ${source.name}: only ${"%.1f".format(durationSec)} s")
             source.delete()
             return@withContext false
         }
+        Log.i(TAG, "processing ${source.name} (${"%.1f".format(durationSec)} s)")
         fixWavHeader(source, dataBytes)
 
         val startedAt = Date(source.lastModified() - (durationSec * 1000).toLong())

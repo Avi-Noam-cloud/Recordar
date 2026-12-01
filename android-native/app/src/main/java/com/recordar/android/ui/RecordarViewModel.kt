@@ -512,8 +512,18 @@ class RecordarViewModel(application: Application) : AndroidViewModel(application
         val uid = _uiState.value.user?.uid ?: return
         viewModelScope.launch {
             playback.releasePlayer()
+            if (recording.shareId.isNotBlank()) {
+                // Take the public link down too, so a deleted recording is not still reachable
+                runCatching { repository.revokeSharedRecording(uid, recording.id, recording.shareId) }
+            }
+            android.util.Log.i("RecordarDelete", "delete requested: ${recording.id}")
             runCatching { repository.deleteRecording(uid, recording.id) }
-            _uiState.update { it.copy(selectedRecordingId = null) }
+                .onSuccess { android.util.Log.i("RecordarDelete", "deleted: ${recording.id}") }
+                .onFailure { android.util.Log.e("RecordarDelete", "delete failed: ${recording.id}", it) }
+                .onSuccess { _uiState.update { it.copy(selectedRecordingId = null, bannerMessage = "Recording deleted.") } }
+                .onFailure { err ->
+                    _uiState.update { it.copy(selectedRecordingId = null, bannerMessage = "Could not delete the recording: ${err.message}") }
+                }
         }
     }
 
