@@ -3,6 +3,7 @@ import {
   ArrowLeft,
   AudioLines,
   Check,
+  CheckSquare,
   ChevronDown,
   ChevronUp,
   Cloud,
@@ -11,10 +12,15 @@ import {
   Download,
   Edit3,
   FastForward,
+  FileAudio,
+  FileCode2,
+  FileText,
   Flag,
   Folder,
   HardDrive,
+  ListChecks,
   Loader2,
+  Mail,
   MapPin,
   MoreVertical,
   Music2,
@@ -28,6 +34,7 @@ import {
   Search,
   Share2,
   Sparkles,
+  Square,
   Star,
   Trash2,
   Users,
@@ -51,11 +58,30 @@ import {
   type TranscriptSegment,
 } from '../types';
 import { loadRecordingAudioBlob } from '../lib/recordingsRepo';
-import { identifySpeakers, regenerateSummary, type SpeakerNameMatch } from '../lib/transcribeApi';
+import {
+  extractActionItems,
+  identifySpeakers,
+  regenerateSummary,
+  type ActionItemsBundle,
+  type SpeakerNameMatch,
+} from '../lib/transcribeApi';
 import { detectCurrentLocationLabel } from '../lib/audioEditing';
+import {
+  buildShareText,
+  formatJsonExport,
+  formatVttExport,
+  formatWordDocHtml,
+  getAudioExtension,
+  loadCachedActionItems,
+  safeFileStem,
+  saveCachedActionItems,
+  shareAudioFile,
+  triggerBlobDownload,
+  triggerTextDownload,
+} from '../lib/shareUtils';
 import { WaveformScrubber } from './WaveformScrubber';
 import { AudioTrimModal } from './AudioTrimModal';
-import { ShareAndClipModal } from './ShareAndClipModal';
+import { ShareAndClipModal, type ShareModalTab } from './ShareAndClipModal';
 import { GoogleMeetModal } from './GoogleMeetModal';
 import type { MeetCallInfo } from '../lib/googleMeetApi';
 
@@ -199,20 +225,28 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
   // Search inside transcript
   const [transcriptQuery, setTranscriptQuery] = useState('');
 
-  // Summary state
+  // Summary & Action Items state
   const [summaryOpen, setSummaryOpen] = useState(true);
   const [summaryLoading, setSummaryLoading] = useState(false);
   const [summaryError, setSummaryError] = useState<string | null>(null);
+  const [actionsOpen, setActionsOpen] = useState(true);
+  const [actionBundle, setActionBundle] = useState<ActionItemsBundle | null>(() =>
+    loadCachedActionItems(recording.id)
+  );
+  const [actionLoading, setActionLoading] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Modals & Menus
   const [trimModalOpen, setTrimModalOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [shareModalInitialTab, setShareModalInitialTab] = useState<ShareModalTab>('share');
   const [meetLinkModalOpen, setMeetLinkModalOpen] = useState(false);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [retranscribeOpen, setRetranscribeOpen] = useState(false);
   const [mobileActionsOpen, setMobileActionsOpen] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
-  const [copiedNotice, setCopiedNotice] = useState(false);
+  const [copiedNotice, setCopiedNotice] = useState<string | null>(null);
+  const [exportingWav, setExportingWav] = useState(false);
 
   // Reset local state when switching recordings
   useEffect(() => {
@@ -233,12 +267,16 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
     setMobileActionsOpen(false);
     setTrimModalOpen(false);
     setShareModalOpen(false);
+    setShareModalInitialTab('share');
     setMeetLinkModalOpen(false);
     setCurrentSec(0);
     setIsPlaying(false);
     setIsSkippingNow(false);
     setDurationSec(recording.durationSec || 0);
     setSummaryError(null);
+    setActionBundle(loadCachedActionItems(recording.id));
+    setActionLoading(false);
+    setActionError(null);
     setIdentifyingSpeakers(false);
     setSpeakerDetectNotice(null);
   }, [recording.id]);
@@ -666,41 +704,185 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
     }
   };
 
-  const handleCopyTranscript = async () => {
-    const text = formatTranscriptExport(recording, 'txt');
+  const openShareHub = (tab: ShareModalTab = 'share') => {
+    setShareModalInitialTab(tab);
+    setShareModalOpen(true);
+    setExportMenuOpen(false);
+    setMobileActionsOpen(false);
+  };
+
+  const flashCopied = (label: string) => {
+    setCopiedNotice(label);
+    window.setTimeout(() => {
+      setCopiedNotice((cur) => (cur === label ? null : cur));
+    }, 2200);
+  };
+
+  const handleExtractActionItems = async (targetLanguage: 'same' | 'en' | 'he' = 'same') => {
+    if (recording.segments.length === 0 || actionLoading) return;
+    setActionLoading(true);
+    setActionError(null);
+    try {
+      const result = await extractActionItems({
+        title: recording.title,
+        segments: recording.segments,
+        speakers: recording.speakers,
+        summaryBullets: recording.summaryBullets,
+        targetLanguage,
+      });
+      setActionBundle(result);
+      saveCachedActionItems(recording.id, result);
+      setActionsOpen(true);
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : 'Action item extraction failed');
+    } finally {
+      setActionLoading(false);
+    }
+  };
+
+  const handleUpdateActionBundle = (next: ActionItemsBundle) => {
+    setActionBundle(next);
+    saveCachedActionItems(recording.id, next);
+  };
+
+  const handleToggleInlineActionItem = (id: string) => {
+    if (!actionBundle) return;
+    handleUpdateActionBundle({
+      ...actionBundle,
+      actionItems: actionBundle.actionItems.map((it) =>
+        it.id === id ? { ...it, done: !it.done } : it
+      ),
+    });
+  };
+
+  const handleCopySummary = async () => {
+    if (recording.summaryBullets.length === 0) return;
+    const text = buildShareText(recording, {
+      includeSummary: true,
+      includeActionItems: false,
+      includeDecisions: false,
+      includeTranscript: false,
+      includeSpeakerLabels: false,
+      includeTimestamps: false,
+      includeBookmarks: false,
+      includeShareLink: false,
+      format: 'plain',
+    });
     await navigator.clipboard.writeText(text);
-    setCopiedNotice(true);
-    setExportMenuOpen(false);
-    setTimeout(() => setCopiedNotice(false), 2000);
+    flashCopied('summary');
   };
 
-  const handleDownloadText = (format: 'txt' | 'srt') => {
-    const content = formatTranscriptExport(recording, format);
-    const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${recording.title.replace(/[^\w\u0590-\u05FF\- ]+/g, '').slice(0, 50) || 'recording'}.${format}`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleCopyActionItemsOnly = async () => {
+    if (!actionBundle || actionBundle.actionItems.length === 0) return;
+    const text = buildShareText(recording, {
+      includeSummary: false,
+      includeActionItems: true,
+      includeDecisions: true,
+      includeTranscript: false,
+      includeSpeakerLabels: true,
+      includeTimestamps: false,
+      includeBookmarks: false,
+      includeShareLink: false,
+      format: 'plain',
+      actionBundle,
+    });
+    await navigator.clipboard.writeText(text);
+    flashCopied('actions');
+  };
+
+  const handleCopyTranscript = async () => {
+    const text = buildShareText(recording, {
+      includeSummary: false,
+      includeActionItems: false,
+      includeDecisions: false,
+      includeTranscript: true,
+      includeSpeakerLabels: true,
+      includeTimestamps: true,
+      includeBookmarks: false,
+      includeShareLink: false,
+      format: 'plain',
+    });
+    await navigator.clipboard.writeText(text);
+    flashCopied('transcript');
     setExportMenuOpen(false);
   };
 
-  const handleDownloadAudio = () => {
+  const handleDownloadText = (format: 'txt' | 'md' | 'doc' | 'srt' | 'vtt' | 'json') => {
+    const stem = safeFileStem(recording.title);
+    const fullBundleOpts = {
+      includeSummary: recording.summaryBullets.length > 0,
+      includeActionItems: Boolean(actionBundle && actionBundle.actionItems.length > 0),
+      includeDecisions: Boolean(actionBundle && actionBundle.decisions.length > 0),
+      includeTranscript: recording.segments.length > 0,
+      includeSpeakerLabels: true,
+      includeTimestamps: true,
+      includeBookmarks: recording.bookmarks.length > 0,
+      includeShareLink: Boolean(recording.shareId),
+      shareUrl: recording.shareId
+        ? `${window.location.origin}/?share=${encodeURIComponent(recording.shareId)}`
+        : '',
+      actionBundle,
+    };
+
+    if (format === 'txt') {
+      triggerTextDownload(
+        buildShareText(recording, { ...fullBundleOpts, format: 'plain' }),
+        `${stem}.txt`,
+        'text/plain;charset=utf-8'
+      );
+    } else if (format === 'md') {
+      triggerTextDownload(
+        buildShareText(recording, { ...fullBundleOpts, format: 'markdown' }),
+        `${stem}.md`,
+        'text/markdown;charset=utf-8'
+      );
+    } else if (format === 'doc') {
+      triggerTextDownload(
+        formatWordDocHtml(recording, { ...fullBundleOpts, format: 'plain' }),
+        `${stem}.doc`,
+        'application/msword;charset=utf-8'
+      );
+    } else if (format === 'srt') {
+      triggerTextDownload(
+        formatTranscriptExport(recording, 'srt'),
+        `${stem}.srt`,
+        'application/x-subrip;charset=utf-8'
+      );
+    } else if (format === 'vtt') {
+      triggerTextDownload(
+        formatVttExport(recording, true),
+        `${stem}.vtt`,
+        'text/vtt;charset=utf-8'
+      );
+    } else if (format === 'json') {
+      triggerTextDownload(
+        formatJsonExport(recording, actionBundle),
+        `${stem}.json`,
+        'application/json;charset=utf-8'
+      );
+    }
+    setExportMenuOpen(false);
+  };
+
+  const handleDownloadAudio = (asWav = false) => {
     if (!audioBlob) return;
-    const ext = recording.audioMimeType.includes('mp4')
-      ? 'm4a'
-      : recording.audioMimeType.includes('mpeg')
-        ? 'mp3'
-        : recording.audioMimeType.includes('wav')
-          ? 'wav'
-          : 'webm';
-    const url = URL.createObjectURL(audioBlob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${recording.title.replace(/[^\w\u0590-\u05FF\- ]+/g, '').slice(0, 50) || 'recording'}.${ext}`;
-    a.click();
-    URL.revokeObjectURL(url);
+    if (asWav) {
+      setExportingWav(true);
+      shareAudioFile({
+        audioBlob,
+        title: recording.title,
+        mimeType: recording.audioMimeType,
+        convertToWav: true,
+      })
+        .catch(() => {})
+        .finally(() => {
+          setExportingWav(false);
+          setExportMenuOpen(false);
+        });
+      return;
+    }
+    const ext = getAudioExtension(recording.audioMimeType || audioBlob.type);
+    triggerBlobDownload(audioBlob, `${safeFileStem(recording.title)}.${ext}`);
     setExportMenuOpen(false);
   };
 
@@ -961,8 +1143,8 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
 
             <button
               type="button"
-              onClick={() => setShareModalOpen(true)}
-              aria-label="Share recording or create video clip"
+              onClick={() => openShareHub('share')}
+              aria-label="Share recording, transcript, summary, or action items"
               className={`flex h-11 w-11 items-center justify-center rounded-full active:scale-95 transition-all cursor-pointer ${
                 recording.shareId
                   ? 'text-[#0B57D0] dark:text-[#8AB4F8]'
@@ -1013,9 +1195,9 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
 
             <button
               type="button"
-              onClick={() => setShareModalOpen(true)}
-              aria-label="Share recording or export video clip"
-              title="Share link or create video clip"
+              onClick={() => openShareHub('share')}
+              aria-label="Share recording, transcript, summary, action items, or video clip"
+              title="Share audio, transcript, summary, action items, link, or clip"
               className={`flex h-10 w-10 items-center justify-center rounded-full transition-colors cursor-pointer ${
                 recording.shareId
                   ? 'text-[#0B57D0] dark:text-[#8AB4F8] bg-[#D3E3FD]/65 dark:bg-[#0842A0]/45'
@@ -1076,14 +1258,39 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
                 {copiedNotice ? <Check className="h-4.5 w-4.5 text-[#1E8E3E]" /> : <Download className="h-4.5 w-4.5" />}
               </button>
               {exportMenuOpen && (
-                <div className="absolute right-0 mt-1.5 w-48 rounded-2xl bg-white dark:bg-[#1F2320] border border-[#E2E6DF] dark:border-[#313633] shadow-lg py-1.5 z-30">
+                <div className="absolute right-0 mt-1.5 w-60 rounded-2xl bg-white dark:bg-[#1F2320] border border-[#E2E6DF] dark:border-[#313633] shadow-lg py-1.5 z-30">
+                  <button
+                    type="button"
+                    onClick={() => openShareHub('share')}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-sm font-medium text-[#0B57D0] dark:text-[#8AB4F8] hover:bg-[#F3F5F0] dark:hover:bg-[#2A2F2B] cursor-pointer"
+                  >
+                    <Share2 className="h-4 w-4" />
+                    <span>Share hub (Audio, Notes…)</span>
+                  </button>
                   <button
                     type="button"
                     onClick={handleCopyTranscript}
                     className="flex w-full items-center gap-2.5 px-3.5 py-2 text-sm text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#F3F5F0] dark:hover:bg-[#2A2F2B] cursor-pointer"
                   >
                     <Copy className="h-4 w-4 text-[#5B615D] dark:text-[#A3AAA5]" />
-                    <span>Copy transcript</span>
+                    <span>Copy speaker transcript</span>
+                  </button>
+                  <div className="my-1 border-t border-[#EFF2EC] dark:border-[#2A2F2B]" />
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadText('md')}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-sm text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#F3F5F0] dark:hover:bg-[#2A2F2B] cursor-pointer"
+                  >
+                    <FileText className="h-4 w-4 text-[#5B615D] dark:text-[#A3AAA5]" />
+                    <span>Export Markdown (.md)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadText('doc')}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-sm text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#F3F5F0] dark:hover:bg-[#2A2F2B] cursor-pointer"
+                  >
+                    <FileText className="h-4 w-4 text-[#5B615D] dark:text-[#A3AAA5]" />
+                    <span>Export Word / Docs (.doc)</span>
                   </button>
                   <button
                     type="button"
@@ -1091,25 +1298,57 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
                     className="flex w-full items-center gap-2.5 px-3.5 py-2 text-sm text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#F3F5F0] dark:hover:bg-[#2A2F2B] cursor-pointer"
                   >
                     <Download className="h-4 w-4 text-[#5B615D] dark:text-[#A3AAA5]" />
-                    <span>Export .txt</span>
+                    <span>Export plain text (.txt)</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => handleDownloadText('srt')}
                     className="flex w-full items-center gap-2.5 px-3.5 py-2 text-sm text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#F3F5F0] dark:hover:bg-[#2A2F2B] cursor-pointer"
                   >
-                    <Download className="h-4 w-4 text-[#5B615D] dark:text-[#A3AAA5]" />
-                    <span>Export .srt subtitles</span>
+                    <FileCode2 className="h-4 w-4 text-[#5B615D] dark:text-[#A3AAA5]" />
+                    <span>Export subtitles (.srt)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadText('vtt')}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-sm text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#F3F5F0] dark:hover:bg-[#2A2F2B] cursor-pointer"
+                  >
+                    <FileCode2 className="h-4 w-4 text-[#5B615D] dark:text-[#A3AAA5]" />
+                    <span>Export WebVTT (.vtt)</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadText('json')}
+                    className="flex w-full items-center gap-2.5 px-3.5 py-2 text-sm text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#F3F5F0] dark:hover:bg-[#2A2F2B] cursor-pointer"
+                  >
+                    <FileCode2 className="h-4 w-4 text-[#5B615D] dark:text-[#A3AAA5]" />
+                    <span>Export structured (.json)</span>
                   </button>
                   {audioBlob && (
-                    <button
-                      type="button"
-                      onClick={handleDownloadAudio}
-                      className="flex w-full items-center gap-2.5 px-3.5 py-2 text-sm text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#F3F5F0] dark:hover:bg-[#2A2F2B] cursor-pointer"
-                    >
-                      <Download className="h-4 w-4 text-[#5B615D] dark:text-[#A3AAA5]" />
-                      <span>Download audio</span>
-                    </button>
+                    <>
+                      <div className="my-1 border-t border-[#EFF2EC] dark:border-[#2A2F2B]" />
+                      <button
+                        type="button"
+                        disabled={exportingWav}
+                        onClick={() => handleDownloadAudio(true)}
+                        className="flex w-full items-center gap-2.5 px-3.5 py-2 text-sm text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#F3F5F0] dark:hover:bg-[#2A2F2B] disabled:opacity-40 cursor-pointer"
+                      >
+                        {exportingWav ? (
+                          <Loader2 className="h-4 w-4 animate-spin text-[#5B615D]" />
+                        ) : (
+                          <FileAudio className="h-4 w-4 text-[#5B615D] dark:text-[#A3AAA5]" />
+                        )}
+                        <span>{exportingWav ? 'Converting .wav…' : 'Export audio (.wav)'}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDownloadAudio(false)}
+                        className="flex w-full items-center gap-2.5 px-3.5 py-2 text-sm text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#F3F5F0] dark:hover:bg-[#2A2F2B] cursor-pointer"
+                      >
+                        <Download className="h-4 w-4 text-[#5B615D] dark:text-[#A3AAA5]" />
+                        <span>Download original audio</span>
+                      </button>
+                    </>
                   )}
                 </div>
               )}
@@ -1683,7 +1922,7 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
         {/* Summary Section */}
         {recording.status === 'ready' && (recording.summaryBullets.length > 0 || recording.segments.length > 0) && (
           <section className="rounded-2xl bg-[#F6F7F4] dark:bg-[#1D211E] px-5 py-4">
-            <div className="flex items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <button
                 type="button"
                 onClick={() => setSummaryOpen((v) => !v)}
@@ -1697,7 +1936,7 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
                 )}
               </button>
 
-              <div className="flex items-center gap-1.5 text-xs">
+              <div className="flex flex-wrap items-center gap-1 text-xs">
                 {(['same', 'en', 'he'] as const).map((lang) => (
                   <button
                     key={lang}
@@ -1709,6 +1948,32 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
                     {lang === 'same' ? 'Refresh' : lang === 'en' ? 'In English' : 'בעברית'}
                   </button>
                 ))}
+                {recording.summaryBullets.length > 0 && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleCopySummary}
+                      title="Copy summary"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[#5B615D] dark:text-[#A3AAA5] hover:bg-white dark:hover:bg-[#2A2F2B] hover:text-[#1F2220] dark:hover:text-[#E6EAE7] transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      {copiedNotice === 'summary' ? (
+                        <Check className="h-3.5 w-3.5 text-[#137333] dark:text-[#81C995]" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>{copiedNotice === 'summary' ? 'Copied' : 'Copy'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openShareHub('share')}
+                      title="Share summary & notes"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[#0B57D0] dark:text-[#8AB4F8] hover:bg-white dark:hover:bg-[#2A2F2B] transition-colors cursor-pointer whitespace-nowrap"
+                    >
+                      <Share2 className="h-3.5 w-3.5" />
+                      <span>Share</span>
+                    </button>
+                  </>
+                )}
               </div>
             </div>
 
@@ -1755,6 +2020,176 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
           </section>
         )}
 
+        {/* Action Items, Key Decisions & Follow-Up Email Card */}
+        {recording.status === 'ready' && recording.segments.length > 0 && (
+          <section className="rounded-2xl bg-[#F6F7F4] dark:bg-[#1D211E] px-5 py-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setActionsOpen((v) => !v)}
+                className="flex items-center gap-2 text-sm font-semibold text-[#1F2220] dark:text-[#E6EAE7] cursor-pointer"
+              >
+                <ListChecks className="h-4 w-4 text-[#0B57D0] dark:text-[#8AB4F8]" />
+                <span>
+                  Action Items
+                  {actionBundle && actionBundle.actionItems.length > 0
+                    ? ` (${actionBundle.actionItems.length})`
+                    : ''}
+                </span>
+                {actionsOpen ? (
+                  <ChevronUp className="h-4 w-4 text-[#5B615D] dark:text-[#A3AAA5]" />
+                ) : (
+                  <ChevronDown className="h-4 w-4 text-[#5B615D] dark:text-[#A3AAA5]" />
+                )}
+              </button>
+
+              <div className="flex flex-wrap items-center gap-1 text-xs">
+                {actionBundle ? (
+                  <>
+                    <button
+                      type="button"
+                      disabled={actionLoading}
+                      onClick={() => handleExtractActionItems('same')}
+                      className="px-2.5 py-1 rounded-full text-[#5B615D] dark:text-[#A3AAA5] hover:bg-white dark:hover:bg-[#2A2F2B] hover:text-[#1F2220] dark:hover:text-[#E6EAE7] disabled:opacity-40 cursor-pointer whitespace-nowrap"
+                    >
+                      Refresh
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleCopyActionItemsOnly}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[#5B615D] dark:text-[#A3AAA5] hover:bg-white dark:hover:bg-[#2A2F2B] hover:text-[#1F2220] dark:hover:text-[#E6EAE7] cursor-pointer whitespace-nowrap"
+                    >
+                      {copiedNotice === 'actions' ? (
+                        <Check className="h-3.5 w-3.5 text-[#137333] dark:text-[#81C995]" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>{copiedNotice === 'actions' ? 'Copied' : 'Copy'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openShareHub('actions')}
+                      className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[#0B57D0] dark:text-[#8AB4F8] hover:bg-white dark:hover:bg-[#2A2F2B] cursor-pointer whitespace-nowrap"
+                    >
+                      <Mail className="h-3.5 w-3.5" />
+                      <span>Email & Share</span>
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={actionLoading}
+                    onClick={() => handleExtractActionItems('same')}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#D3E3FD]/70 dark:bg-[#0842A0]/55 text-xs font-medium text-[#041E49] dark:text-[#D3E3FD] hover:brightness-95 disabled:opacity-50 cursor-pointer whitespace-nowrap"
+                  >
+                    {actionLoading ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <Sparkles className="h-3.5 w-3.5" />
+                    )}
+                    <span>{actionLoading ? 'Extracting…' : 'Extract action items'}</span>
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {actionsOpen && (
+              <div className="mt-3 space-y-3">
+                {actionLoading ? (
+                  <div className="flex items-center gap-2 text-xs text-[#5B615D] dark:text-[#A3AAA5] py-1">
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Pulling tasks, owners, decisions & follow-up email…</span>
+                  </div>
+                ) : actionError ? (
+                  <p className="text-xs text-[#B31412] dark:text-[#F28B82]">{actionError}</p>
+                ) : actionBundle ? (
+                  <>
+                    {actionBundle.actionItems.length > 0 ? (
+                      <ul className="space-y-2">
+                        {actionBundle.actionItems.map((item) => (
+                          <li key={item.id} className="flex items-start gap-2.5 text-sm">
+                            <button
+                              type="button"
+                              onClick={() => handleToggleInlineActionItem(item.id)}
+                              aria-label={item.done ? 'Mark incomplete' : 'Mark complete'}
+                              className="mt-0.5 shrink-0 text-[#0B57D0] dark:text-[#8AB4F8] cursor-pointer"
+                            >
+                              {item.done ? (
+                                <CheckSquare className="h-4 w-4" />
+                              ) : (
+                                <Square className="h-4 w-4 text-[#747975]" />
+                              )}
+                            </button>
+                            <div className="flex-1 min-w-0">
+                              <span
+                                dir={detectTextDirection(item.task)}
+                                className={`bidi-plaintext leading-relaxed ${
+                                  item.done
+                                    ? 'line-through text-[#747975] dark:text-[#7F8682]'
+                                    : 'text-[#2E3330] dark:text-[#D5DBD7]'
+                                }`}
+                              >
+                                {item.task}
+                              </span>
+                              {(item.owner && item.owner.toLowerCase() !== 'unassigned') ||
+                              item.dueHint ? (
+                                <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
+                                  {item.owner && item.owner.toLowerCase() !== 'unassigned' && (
+                                    <span
+                                      dir="auto"
+                                      className="rounded-full bg-white dark:bg-[#2A2F2B] px-2 py-0.5 font-medium text-[#1F2220] dark:text-[#DCE1DE]"
+                                    >
+                                      {item.owner}
+                                    </span>
+                                  )}
+                                  {item.dueHint && (
+                                    <span className="rounded-full bg-[#FEF3DC] dark:bg-[#4A3800]/55 px-2 py-0.5 text-[#A8480A] dark:text-[#FDD663]">
+                                      {item.dueHint}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : null}
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-xs text-[#747975] dark:text-[#8E9490]">
+                        No explicit action items detected in this recording.
+                      </p>
+                    )}
+
+                    {actionBundle.decisions.length > 0 && (
+                      <div className="pt-2.5 border-t border-[#E6EAE2] dark:border-[#2A2F2B] space-y-1.5">
+                        <div className="text-xs font-semibold text-[#5B615D] dark:text-[#A3AAA5]">
+                          Key Decisions
+                        </div>
+                        <ul className="space-y-1.5 text-sm text-[#2E3330] dark:text-[#D5DBD7]">
+                          {actionBundle.decisions.map((dec, idx) => (
+                            <li
+                              key={idx}
+                              dir={detectTextDirection(dec)}
+                              className="bidi-plaintext flex items-start gap-2.5"
+                            >
+                              <span className="mt-2 h-1.5 w-1.5 shrink-0 rounded-full bg-[#137333] dark:bg-[#81C995]" />
+                              <span>{dec}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <p className="text-xs text-[#747975] dark:text-[#8E9490]">
+                    Extract tasks with speaker owners, key decisions, and a ready-to-send follow-up
+                    email.
+                  </p>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
         {/* Speaker Labels Bar & Transcript Search */}
         {(recording.status === 'ready' || recording.segments.length > 0) && (
           <section className="space-y-4">
@@ -1791,6 +2226,20 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
                     >
                       <Video className="h-3.5 w-3.5" />
                       <span>From Meet</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={handleCopyTranscript}
+                      title="Copy full transcript with speaker labels"
+                      className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#EFF2EC] dark:bg-[#232724] text-xs font-medium text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#E2E7DE] dark:hover:bg-[#313633] active:scale-[0.97] transition-all cursor-pointer whitespace-nowrap"
+                    >
+                      {copiedNotice === 'transcript' ? (
+                        <Check className="h-3.5 w-3.5 text-[#137333] dark:text-[#81C995]" />
+                      ) : (
+                        <Copy className="h-3.5 w-3.5" />
+                      )}
+                      <span>{copiedNotice === 'transcript' ? 'Copied' : 'Copy'}</span>
                     </button>
                   </div>
                 )}
@@ -2235,6 +2684,15 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
               <div className="space-y-1">
                 <button
                   type="button"
+                  onClick={() => openShareHub('share')}
+                  className="flex w-full items-center gap-3.5 h-12 px-3.5 rounded-2xl text-sm font-medium text-[#0B57D0] dark:text-[#8AB4F8] hover:bg-[#F3F5F0] dark:hover:bg-[#242825] cursor-pointer"
+                >
+                  <Share2 className="h-4.5 w-4.5" />
+                  <span>Share audio, transcript, summary & actions</span>
+                </button>
+
+                <button
+                  type="button"
                   disabled={!audioBlob}
                   onClick={() => {
                     setMobileActionsOpen(false);
@@ -2242,7 +2700,7 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
                   }}
                   className="flex w-full items-center gap-3.5 h-12 px-3.5 rounded-2xl text-sm font-medium text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#F3F5F0] dark:hover:bg-[#242825] disabled:opacity-40 cursor-pointer"
                 >
-                  <Scissors className="h-4.5 w-4.5 text-[#0B57D0] dark:text-[#8AB4F8]" />
+                  <Scissors className="h-4.5 w-4.5 text-[#5B615D] dark:text-[#A3AAA5]" />
                   <span>Edit audio & trim</span>
                 </button>
 
@@ -2254,15 +2712,37 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
                   }}
                   className="flex w-full items-center gap-3.5 h-12 px-3.5 rounded-2xl text-sm font-medium text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#F3F5F0] dark:hover:bg-[#242825] cursor-pointer"
                 >
-                  {copiedNotice ? (
+                  {copiedNotice === 'transcript' ? (
                     <Check className="h-4.5 w-4.5 text-[#1E8E3E]" />
                   ) : (
                     <Copy className="h-4.5 w-4.5 text-[#5B615D] dark:text-[#A3AAA5]" />
                   )}
-                  <span>{copiedNotice ? 'Transcript copied' : 'Copy transcript'}</span>
+                  <span>{copiedNotice === 'transcript' ? 'Transcript copied' : 'Copy speaker transcript'}</span>
                 </button>
 
                 <div className="grid grid-cols-3 gap-2 pt-1 px-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleDownloadText('md');
+                      setMobileActionsOpen(false);
+                    }}
+                    className="flex items-center justify-center gap-1.5 h-11 rounded-2xl bg-[#F2F4EF] dark:bg-[#232724] text-xs font-medium text-[#1F2220] dark:text-[#E6EAE7] cursor-pointer"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    <span>.MD</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      handleDownloadText('doc');
+                      setMobileActionsOpen(false);
+                    }}
+                    className="flex items-center justify-center gap-1.5 h-11 rounded-2xl bg-[#F2F4EF] dark:bg-[#232724] text-xs font-medium text-[#1F2220] dark:text-[#E6EAE7] cursor-pointer"
+                  >
+                    <FileText className="h-3.5 w-3.5" />
+                    <span>.DOC</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => {
@@ -2282,14 +2762,26 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
                     }}
                     className="flex items-center justify-center gap-1.5 h-11 rounded-2xl bg-[#F2F4EF] dark:bg-[#232724] text-xs font-medium text-[#1F2220] dark:text-[#E6EAE7] cursor-pointer"
                   >
-                    <Download className="h-3.5 w-3.5" />
+                    <FileCode2 className="h-3.5 w-3.5" />
                     <span>.SRT</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!audioBlob || exportingWav}
+                    onClick={() => {
+                      handleDownloadAudio(true);
+                      setMobileActionsOpen(false);
+                    }}
+                    className="flex items-center justify-center gap-1.5 h-11 rounded-2xl bg-[#F2F4EF] dark:bg-[#232724] text-xs font-medium text-[#1F2220] dark:text-[#E6EAE7] disabled:opacity-40 cursor-pointer"
+                  >
+                    <FileAudio className="h-3.5 w-3.5" />
+                    <span>.WAV</span>
                   </button>
                   <button
                     type="button"
                     disabled={!audioBlob}
                     onClick={() => {
-                      handleDownloadAudio();
+                      handleDownloadAudio(false);
                       setMobileActionsOpen(false);
                     }}
                     className="flex items-center justify-center gap-1.5 h-11 rounded-2xl bg-[#F2F4EF] dark:bg-[#232724] text-xs font-medium text-[#1F2220] dark:text-[#E6EAE7] disabled:opacity-40 cursor-pointer"
@@ -2379,6 +2871,12 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
           recording={recording}
           audioBlob={audioBlob}
           durationSec={durationSec || recording.durationSec}
+          actionBundle={actionBundle}
+          actionLoading={actionLoading}
+          actionError={actionError}
+          initialTab={shareModalInitialTab}
+          onExtractActionItems={handleExtractActionItems}
+          onUpdateActionBundle={handleUpdateActionBundle}
           onClose={() => setShareModalOpen(false)}
           onPublishShare={onPublishShare}
           onRevokeShare={onRevokeShare}

@@ -11,6 +11,7 @@ import com.recordar.android.audio.PlaybackState
 import com.recordar.android.data.GoogleMeetRepository
 import com.recordar.android.data.RecordarApiClient
 import com.recordar.android.data.RecordarRepository
+import com.recordar.android.model.ActionItemsBundle
 import com.recordar.android.model.Bookmark
 import com.recordar.android.model.LanguageMode
 import com.recordar.android.model.MeetCallInfo
@@ -20,6 +21,7 @@ import com.recordar.android.model.TranscriptSegment
 import com.recordar.android.model.safeColorIndex
 import com.recordar.android.service.LiveRecordingServiceState
 import com.recordar.android.service.RecordingForegroundService
+import java.io.File
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -49,10 +51,15 @@ data class RecordarUiState(
     val loadingMeet: Boolean = false,
     val identifyingSpeakers: Boolean = false,
     val regeneratingSummary: Boolean = false,
+    val extractingActionItems: Boolean = false,
+    val actionBundlesByRecordingId: Map<String, ActionItemsBundle> = emptyMap(),
     val bannerMessage: String? = null,
 ) {
     val selectedRecording: RecordingDoc?
         get() = recordings.firstOrNull { it.id == selectedRecordingId }
+
+    val selectedActionBundle: ActionItemsBundle?
+        get() = selectedRecordingId?.let { actionBundlesByRecordingId[it] }
 
     val filteredRecordings: List<RecordingDoc>
         get() {
@@ -371,6 +378,44 @@ class RecordarViewModel(application: Application) : AndroidViewModel(application
                 _uiState.update { it.copy(regeneratingSummary = false) }
             }
         }
+    }
+
+    fun extractActionItems(recording: RecordingDoc, targetLanguage: String = "same") {
+        if (_uiState.value.extractingActionItems || recording.segments.isEmpty()) return
+        _uiState.update { it.copy(extractingActionItems = true) }
+        viewModelScope.launch {
+            try {
+                val bundle = apiClient.extractActionItems(
+                    title = recording.title,
+                    segments = recording.segments,
+                    speakers = recording.speakers,
+                    summaryBullets = recording.summaryBullets,
+                    targetLanguage = targetLanguage,
+                )
+                _uiState.update { cur ->
+                    cur.copy(actionBundlesByRecordingId = cur.actionBundlesByRecordingId + (recording.id to bundle))
+                }
+            } catch (err: Exception) {
+                _uiState.update { it.copy(bannerMessage = err.message ?: "Action item extraction failed.") }
+            } finally {
+                _uiState.update { it.copy(extractingActionItems = false) }
+            }
+        }
+    }
+
+    fun toggleActionItemDone(recordingId: String, itemId: String) {
+        _uiState.update { cur ->
+            val bundle = cur.actionBundlesByRecordingId[recordingId] ?: return@update cur
+            val updated = bundle.copy(
+                actionItems = bundle.actionItems.map { if (it.id == itemId) it.copy(done = !it.done) else it }
+            )
+            cur.copy(actionBundlesByRecordingId = cur.actionBundlesByRecordingId + (recordingId to updated))
+        }
+    }
+
+    suspend fun resolveAudioFileForSharing(recording: RecordingDoc): File? {
+        val uid = _uiState.value.user?.uid ?: return null
+        return repository.ensureLocalAudioFile(uid, recording)
     }
 
     fun deleteRecording(recording: RecordingDoc) {

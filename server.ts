@@ -1128,6 +1128,149 @@ app.post('/api/summarize', async (req, res) => {
   }
 });
 
+app.post('/api/action-items', async (req, res) => {
+  try {
+    const {
+      title = '',
+      segments,
+      speakers,
+      summaryBullets = [],
+      targetLanguage = 'same',
+    } = req.body ?? {};
+
+    if (!Array.isArray(segments) || segments.length === 0) {
+      res.status(400).json({ error: 'Transcript segments are required to extract action items.' });
+      return;
+    }
+
+    const speakerMap = new Map<string, string>();
+    if (Array.isArray(speakers)) {
+      for (const sp of speakers) {
+        if (sp?.id && sp?.label) speakerMap.set(String(sp.id), String(sp.label));
+      }
+    }
+
+    const transcriptText = segments
+      .slice(0, 600)
+      .map((s: { speakerId?: string; startSec?: number; text?: string }) => {
+        const name = speakerMap.get(String(s.speakerId)) || 'Speaker';
+        const sec = Number.isFinite(Number(s.startSec)) ? Math.max(0, Math.floor(Number(s.startSec))) : 0;
+        const mm = String(Math.floor(sec / 60)).padStart(2, '0');
+        const ss = String(sec % 60).padStart(2, '0');
+        return `[${mm}:${ss}] ${name}: ${String(s.text || '').trim()}`;
+      })
+      .join('\n');
+
+    const langRule =
+      targetLanguage === 'he'
+        ? 'Write ALL action items, decisions, and the follow-up email subject/body in natural modern Hebrew (עברית).'
+        : targetLanguage === 'en'
+          ? 'Write ALL action items, decisions, and the follow-up email subject/body in clear, natural English.'
+          : 'Write action items, decisions, and the follow-up email in the primary language used in the recording (Hebrew if mostly Hebrew, English if mostly English, or natural bilingual if mixed).';
+
+    const existingSummary =
+      Array.isArray(summaryBullets) && summaryBullets.length > 0
+        ? `EXISTING SUMMARY:\n${summaryBullets.slice(0, 8).map((b: unknown) => `- ${String(b)}`).join('\n')}`
+        : '';
+
+    const prompt = [
+      'You are an expert meeting assistant extracting concrete deliverables and follow-ups from a speaker-labeled voice recording.',
+      langRule,
+      'Extract:',
+      '1. "actionItems": concrete tasks, commitments, next steps, or follow-ups explicitly mentioned or clearly agreed upon. For each item include "task" (concise imperative action), "owner" (exact speaker name from the transcript if known, or "Unassigned"), "dueHint" (deadline/timeframe if mentioned, else ""), and "priority" ("high" | "medium" | "low"). Do NOT invent fake tasks if none were discussed.',
+      '2. "decisions": 0 to 6 clear decisions or conclusions reached.',
+      '3. "followUpEmail": a concise, professional ready-to-send recap email with "subject" and "body" summarizing key points, decisions, and action items with owners.',
+      title ? `RECORDING TITLE: ${String(title).slice(0, 160)}` : '',
+      existingSummary,
+      `TRANSCRIPT:\n${transcriptText}`,
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    const ai = getGeminiClient();
+    const response = await generateWithFallback(AUDIO_AND_TEXT_MODELS, (model) =>
+      ai.models.generateContent({
+        model,
+        contents: prompt,
+        config: {
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              actionItems: {
+                type: Type.ARRAY,
+                items: {
+                  type: Type.OBJECT,
+                  properties: {
+                    task: { type: Type.STRING },
+                    owner: { type: Type.STRING },
+                    dueHint: { type: Type.STRING },
+                    priority: { type: Type.STRING, enum: ['high', 'medium', 'low'] },
+                  },
+                  required: ['task', 'owner', 'dueHint', 'priority'],
+                },
+              },
+              decisions: {
+                type: Type.ARRAY,
+                items: { type: Type.STRING },
+              },
+              followUpEmail: {
+                type: Type.OBJECT,
+                properties: {
+                  subject: { type: Type.STRING },
+                  body: { type: Type.STRING },
+                },
+                required: ['subject', 'body'],
+              },
+            },
+            required: ['actionItems', 'decisions', 'followUpEmail'],
+          },
+        },
+      })
+    );
+
+    const parsed = safeParseTranscriptionJson(response.text ?? '{}');
+    const rawItems = Array.isArray(parsed.actionItems)
+      ? (parsed.actionItems as { task?: string; owner?: string; dueHint?: string; priority?: string }[])
+      : [];
+
+    const actionItems = rawItems
+      .filter((item) => typeof item?.task === 'string' && item.task.trim().length > 0)
+      .slice(0, 20)
+      .map((item, idx) => ({
+        id: `act_${Date.now().toString(36)}_${idx}`,
+        task: item.task!.trim().slice(0, 260),
+        owner: String(item.owner || 'Unassigned').trim().slice(0, 60) || 'Unassigned',
+        dueHint: String(item.dueHint || '').trim().slice(0, 60),
+        priority:
+          item.priority === 'high' || item.priority === 'low' || item.priority === 'medium'
+            ? item.priority
+            : 'medium',
+        done: false,
+      }));
+
+    const decisions = Array.isArray(parsed.decisions)
+      ? (parsed.decisions as unknown[])
+          .filter((d): d is string => typeof d === 'string' && d.trim().length > 0)
+          .map((d) => d.trim().slice(0, 260))
+          .slice(0, 10)
+      : [];
+
+    const rawEmail = (parsed.followUpEmail ?? {}) as { subject?: string; body?: string };
+    const followUpEmail = {
+      subject: String(rawEmail.subject || `Recap: ${String(title || 'Recording')}`).trim().slice(0, 180),
+      body: String(rawEmail.body || '').trim().slice(0, 6000),
+    };
+
+    res.json({ actionItems, decisions, followUpEmail });
+  } catch (err) {
+    console.error('Action items error:', err);
+    const formatted = formatApiError(err, 'Could not extract action items.');
+    res.status(formatted.status).json({ error: formatted.message });
+  }
+});
+
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

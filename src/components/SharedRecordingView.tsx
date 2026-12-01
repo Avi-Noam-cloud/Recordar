@@ -1,6 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
+  Check,
+  Copy,
+  Download,
+  FileText,
   Flag,
   Loader2,
   Music2,
@@ -9,6 +13,7 @@ import {
   RotateCcw,
   RotateCw,
   Search,
+  Share2,
   X,
 } from 'lucide-react';
 import {
@@ -21,6 +26,14 @@ import {
   type Speaker,
 } from '../types';
 import { fetchSharedAudioBlob, fetchSharedRecording } from '../lib/recordingsRepo';
+import {
+  buildShareText,
+  getAudioExtension,
+  safeFileStem,
+  shareTextNatively,
+  triggerBlobDownload,
+  triggerTextDownload,
+} from '../lib/shareUtils';
 import { WaveformScrubber } from './WaveformScrubber';
 
 interface SharedRecordingViewProps {
@@ -41,12 +54,14 @@ export const SharedRecordingView: React.FC<SharedRecordingViewProps> = ({
   const [loading, setLoading] = useState(true);
   const [notFound, setNotFound] = useState(false);
   const [audioUrl, setAudioUrl] = useState<string | null>(null);
+  const [audioBlob, setAudioBlob] = useState<Blob | null>(null);
   const [audioLoading, setAudioLoading] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentSec, setCurrentSec] = useState(0);
   const [durationSec, setDurationSec] = useState(0);
   const [speedIdx, setSpeedIdx] = useState(0);
   const [query, setQuery] = useState('');
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -72,6 +87,7 @@ export const SharedRecordingView: React.FC<SharedRecordingViewProps> = ({
             const blob = await fetchSharedAudioBlob(docData);
             if (active && blob) {
               createdUrl = URL.createObjectURL(blob);
+              setAudioBlob(blob);
               setAudioUrl(createdUrl);
             }
           } finally {
@@ -134,6 +150,65 @@ export const SharedRecordingView: React.FC<SharedRecordingViewProps> = ({
     const clamped = Math.max(0, Math.min(durationSec || shared?.durationSec || 0, sec));
     setCurrentSec(clamped);
     if (audioRef.current) audioRef.current.currentTime = clamped;
+  };
+
+  const flashCopied = (key: string) => {
+    setCopiedKey(key);
+    window.setTimeout(() => setCopiedKey((c) => (c === key ? null : c)), 2000);
+  };
+
+  const handleCopySection = async (kind: 'summary' | 'transcript') => {
+    if (!shared) return;
+    const text = buildShareText(shared, {
+      includeSummary: kind === 'summary',
+      includeActionItems: false,
+      includeDecisions: false,
+      includeTranscript: kind === 'transcript',
+      includeSpeakerLabels: true,
+      includeTimestamps: true,
+      includeBookmarks: false,
+      includeShareLink: false,
+      format: 'plain',
+    });
+    await navigator.clipboard.writeText(text);
+    flashCopied(kind);
+  };
+
+  const handleDownloadNotes = (format: 'md' | 'txt') => {
+    if (!shared) return;
+    const text = buildShareText(shared, {
+      includeSummary: shared.summaryBullets.length > 0,
+      includeActionItems: false,
+      includeDecisions: false,
+      includeTranscript: shared.segments.length > 0,
+      includeSpeakerLabels: true,
+      includeTimestamps: true,
+      includeBookmarks: shared.bookmarks.length > 0,
+      includeShareLink: true,
+      shareUrl: window.location.href,
+      format: format === 'md' ? 'markdown' : 'plain',
+    });
+    triggerTextDownload(
+      text,
+      `${safeFileStem(shared.title)}.${format}`,
+      format === 'md' ? 'text/markdown;charset=utf-8' : 'text/plain;charset=utf-8'
+    );
+  };
+
+  const handleDownloadSharedAudio = () => {
+    if (!shared || !audioBlob) return;
+    const ext = getAudioExtension(shared.audioMimeType || audioBlob.type);
+    triggerBlobDownload(audioBlob, `${safeFileStem(shared.title)}.${ext}`);
+  };
+
+  const handleSharePage = async () => {
+    if (!shared) return;
+    const res = await shareTextNatively({
+      title: shared.title,
+      text: `Listen & read "${shared.title}" on Recordar`,
+      url: window.location.href,
+    });
+    if (res === 'copied') flashCopied('link');
   };
 
   return (
@@ -281,6 +356,48 @@ export const SharedRecordingView: React.FC<SharedRecordingViewProps> = ({
                   {SPEEDS[speedIdx]}x
                 </button>
               </div>
+
+              {/* Recipient Export & Share Bar */}
+              <div className="pt-3 border-t border-[#EFF2EC] dark:border-[#242825] flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleSharePage}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#EFF2EC] dark:bg-[#232724] text-xs font-medium text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#E2E7DE] dark:hover:bg-[#2E3330] cursor-pointer"
+                >
+                  {copiedKey === 'link' ? (
+                    <Check className="h-3.5 w-3.5 text-[#137333] dark:text-[#81C995]" />
+                  ) : (
+                    <Share2 className="h-3.5 w-3.5" />
+                  )}
+                  <span>{copiedKey === 'link' ? 'Link copied' : 'Share'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadNotes('md')}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#EFF2EC] dark:bg-[#232724] text-xs font-medium text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#E2E7DE] dark:hover:bg-[#2E3330] cursor-pointer"
+                >
+                  <FileText className="h-3.5 w-3.5" />
+                  <span>Notes .md</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDownloadNotes('txt')}
+                  className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#EFF2EC] dark:bg-[#232724] text-xs font-medium text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#E2E7DE] dark:hover:bg-[#2E3330] cursor-pointer"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                  <span>.txt</span>
+                </button>
+                {audioBlob && (
+                  <button
+                    type="button"
+                    onClick={handleDownloadSharedAudio}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full bg-[#EFF2EC] dark:bg-[#232724] text-xs font-medium text-[#1F2220] dark:text-[#E6EAE7] hover:bg-[#E2E7DE] dark:hover:bg-[#2E3330] cursor-pointer"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>Audio</span>
+                  </button>
+                )}
+              </div>
             </section>
 
             {/* Bookmarks & Sound Events */}
@@ -316,7 +433,21 @@ export const SharedRecordingView: React.FC<SharedRecordingViewProps> = ({
             {/* Summary */}
             {shared.summaryBullets.length > 0 && (
               <section className="rounded-3xl bg-white dark:bg-[#191C1A] border border-[#E4E8E0] dark:border-[#242825] p-5 sm:p-6">
-                <h2 className="text-sm font-semibold mb-3">Summary</h2>
+                <div className="flex items-center justify-between gap-2 mb-3">
+                  <h2 className="text-sm font-semibold">Summary</h2>
+                  <button
+                    type="button"
+                    onClick={() => handleCopySection('summary')}
+                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[#EFF2EC] dark:bg-[#232724] text-xs font-medium text-[#5B615D] dark:text-[#A3AAA5] hover:text-[#1F2220] dark:hover:text-[#E6EAE7] cursor-pointer"
+                  >
+                    {copiedKey === 'summary' ? (
+                      <Check className="h-3 w-3 text-[#137333] dark:text-[#81C995]" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{copiedKey === 'summary' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
                 <ul className="space-y-2 text-sm text-[#2E3330] dark:text-[#D5DBD7] leading-relaxed">
                   {shared.summaryBullets.map((b, i) => (
                     <li key={i} dir={detectTextDirection(b)} className="bidi-plaintext flex items-start gap-2.5">
@@ -331,7 +462,21 @@ export const SharedRecordingView: React.FC<SharedRecordingViewProps> = ({
             {/* Transcript */}
             <section className="rounded-3xl bg-white dark:bg-[#191C1A] border border-[#E4E8E0] dark:border-[#242825] p-5 sm:p-6 space-y-4">
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <h2 className="text-sm font-semibold">Transcript</h2>
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-semibold">Transcript</h2>
+                  <button
+                    type="button"
+                    onClick={() => handleCopySection('transcript')}
+                    className="inline-flex items-center gap-1 h-7 px-2.5 rounded-full bg-[#EFF2EC] dark:bg-[#232724] text-xs font-medium text-[#5B615D] dark:text-[#A3AAA5] hover:text-[#1F2220] dark:hover:text-[#E6EAE7] cursor-pointer"
+                  >
+                    {copiedKey === 'transcript' ? (
+                      <Check className="h-3 w-3 text-[#137333] dark:text-[#81C995]" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{copiedKey === 'transcript' ? 'Copied' : 'Copy'}</span>
+                  </button>
+                </div>
                 <div className="relative w-full sm:w-60">
                   <Search className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 h-4 w-4 sm:h-3.5 sm:w-3.5 text-[#747975]" />
                   <input

@@ -54,6 +54,7 @@ import com.recordar.android.ui.screens.LibraryScreen
 import com.recordar.android.ui.screens.LiveRecordingScreen
 import com.recordar.android.ui.screens.RecordingDetailScreen
 import com.recordar.android.ui.theme.RecordarTheme
+import com.recordar.android.util.ShareHelper
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 
@@ -222,8 +223,10 @@ private fun RecordarAppHost(
                 RecordingDetailScreen(
                     recording = rec,
                     playbackState = playbackState,
+                    actionBundle = uiState.selectedActionBundle,
                     identifyingSpeakers = uiState.identifyingSpeakers,
                     regeneratingSummary = uiState.regeneratingSummary,
+                    extractingActionItems = uiState.extractingActionItems,
                     onBack = { viewModel.selectRecording(null) },
                     onToggleStar = { viewModel.toggleStar(rec) },
                     onDelete = { viewModel.deleteRecording(rec) },
@@ -237,6 +240,22 @@ private fun RecordarAppHost(
                     onDetectSpeakerNames = { viewModel.detectSpeakerNames(rec) },
                     onLinkMeetCall = { showMeetSheetForLink = true },
                     onRegenerateSummary = { lang -> viewModel.regenerateSummary(rec, lang) },
+                    onExtractActionItems = { lang -> viewModel.extractActionItems(rec, lang) },
+                    onToggleActionItem = { itemId -> viewModel.toggleActionItemDone(rec.id, itemId) },
+                    onShareAudio = {
+                        scope.launch {
+                            val file = viewModel.resolveAudioFileForSharing(rec)
+                            if (file != null) {
+                                ShareHelper.shareAudioFile(activity, file, rec.title)
+                            }
+                        }
+                    },
+                    onShareText = { subject, text ->
+                        ShareHelper.shareText(activity, subject, text)
+                    },
+                    onShareMarkdownFile = { title, md ->
+                        ShareHelper.shareMarkdownDocument(activity, title, md)
+                    },
                 )
             }
 

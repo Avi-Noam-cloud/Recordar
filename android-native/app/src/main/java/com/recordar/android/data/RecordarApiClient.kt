@@ -2,6 +2,7 @@ package com.recordar.android.data
 
 import android.util.Base64
 import com.recordar.android.BuildConfig
+import com.recordar.android.model.ActionItemsBundle
 import com.recordar.android.model.IdentifySpeakersResult
 import com.recordar.android.model.LanguageMode
 import com.recordar.android.model.LiveChunkResult
@@ -81,6 +82,15 @@ class RecordarApiClient(
         val targetLanguage: String,
     )
 
+    @Serializable
+    private data class ActionItemsRequest(
+        val title: String,
+        val segments: List<TranscriptSegment>,
+        val speakers: List<Speaker>,
+        val summaryBullets: List<String>,
+        val targetLanguage: String,
+    )
+
     suspend fun transcribeFile(
         wavFile: File,
         languageMode: LanguageMode,
@@ -155,6 +165,23 @@ class RecordarApiClient(
             targetLanguage = targetLanguage,
         )
         postJson("/api/summarize", json.encodeToString(payload))
+    }
+
+    suspend fun extractActionItems(
+        title: String,
+        segments: List<TranscriptSegment>,
+        speakers: List<Speaker>,
+        summaryBullets: List<String>,
+        targetLanguage: String = "same",
+    ): ActionItemsBundle = withContext(Dispatchers.IO) {
+        val payload = ActionItemsRequest(
+            title = title,
+            segments = segments,
+            speakers = speakers,
+            summaryBullets = summaryBullets,
+            targetLanguage = targetLanguage,
+        )
+        postJson("/api/action-items", json.encodeToString(payload))
     }
 
     private inline fun <reified T> postJson(path: String, bodyString: String): T {

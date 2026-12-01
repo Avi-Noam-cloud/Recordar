@@ -25,14 +25,20 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.AudioFile
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CheckBox
+import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.Forward10
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Replay10
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.VideoCall
 import androidx.compose.material.icons.outlined.StarBorder
@@ -41,9 +47,12 @@ import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -66,12 +75,15 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import com.recordar.android.audio.PlaybackState
+import com.recordar.android.model.ActionItemsBundle
 import com.recordar.android.model.RecordingDoc
 import com.recordar.android.model.Speaker
+import com.recordar.android.model.buildAndroidShareText
 import com.recordar.android.model.formatRecordingDate
 import com.recordar.android.model.formatTimestamp
 import com.recordar.android.model.isRtlText
@@ -86,8 +98,10 @@ import com.recordar.android.ui.theme.SpeakerColorsLight
 fun RecordingDetailScreen(
     recording: RecordingDoc,
     playbackState: PlaybackState,
+    actionBundle: ActionItemsBundle?,
     identifyingSpeakers: Boolean,
     regeneratingSummary: Boolean,
+    extractingActionItems: Boolean,
     onBack: () -> Unit,
     onToggleStar: () -> Unit,
     onDelete: () -> Unit,
@@ -101,12 +115,18 @@ fun RecordingDetailScreen(
     onDetectSpeakerNames: () -> Unit,
     onLinkMeetCall: () -> Unit,
     onRegenerateSummary: (String) -> Unit,
+    onExtractActionItems: (String) -> Unit,
+    onToggleActionItem: (String) -> Unit,
+    onShareAudio: () -> Unit,
+    onShareText: (subject: String, text: String) -> Unit,
+    onShareMarkdownFile: (title: String, markdown: String) -> Unit,
 ) {
     val dark = isSystemInDarkTheme()
     val speakerColors = if (dark) SpeakerColorsDark else SpeakerColorsLight
     val speakerMap = recording.speakers.associateBy { it.id }
     var editingSpeaker by remember { mutableStateOf<Speaker?>(null) }
     var renameDraft by remember { mutableStateOf("") }
+    var showShareSheet by remember { mutableStateOf(false) }
 
     val durationSec = playbackState.durationSec.takeIf { it > 0 } ?: recording.durationSec
     val progress = if (durationSec > 0) (playbackState.currentSec / durationSec).toFloat().coerceIn(0f, 1f) else 0f
@@ -129,6 +149,9 @@ fun RecordingDetailScreen(
                     )
                 },
                 actions = {
+                    IconButton(onClick = { showShareSheet = true }) {
+                        Icon(Icons.Default.Share, contentDescription = "Share recording & notes")
+                    }
                     IconButton(onClick = onToggleStar) {
                         Icon(
                             imageVector = if (recording.isStarred) Icons.Filled.Star else Icons.Outlined.StarBorder,
@@ -325,6 +348,128 @@ fun RecordingDetailScreen(
                 }
             }
 
+            // AI Action Items & Decisions Card
+            if (recording.segments.isNotEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(22.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(modifier = Modifier.padding(16.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth(),
+                            ) {
+                                Text(
+                                    text = if (actionBundle != null && actionBundle.actionItems.isNotEmpty()) {
+                                        "Action Items (${actionBundle.actionItems.size})"
+                                    } else {
+                                        "Action Items"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TextButton(
+                                        enabled = !extractingActionItems,
+                                        onClick = { onExtractActionItems("same") },
+                                    ) {
+                                        Text(
+                                            text = if (actionBundle == null) "Extract" else "Refresh",
+                                            style = MaterialTheme.typography.labelMedium,
+                                        )
+                                    }
+                                    if (actionBundle != null && actionBundle.actionItems.isNotEmpty()) {
+                                        TextButton(
+                                            onClick = {
+                                                val txt = buildAndroidShareText(
+                                                    recording = recording,
+                                                    actionBundle = actionBundle,
+                                                    includeSummary = false,
+                                                    includeActionItems = true,
+                                                    includeDecisions = true,
+                                                    includeTranscript = false,
+                                                )
+                                                onShareText("${recording.title} — Action Items", txt)
+                                            }
+                                        ) {
+                                            Text("Share", style = MaterialTheme.typography.labelMedium)
+                                        }
+                                    }
+                                }
+                            }
+                            if (extractingActionItems) {
+                                CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+                            } else if (actionBundle != null) {
+                                actionBundle.actionItems.forEach { item ->
+                                    val rtl = isRtlText(item.task)
+                                    Row(
+                                        verticalAlignment = Alignment.Top,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable { onToggleActionItem(item.id) }
+                                            .padding(vertical = 4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (item.done) Icons.Default.CheckBox else Icons.Default.CheckBoxOutlineBlank,
+                                            contentDescription = null,
+                                            tint = if (item.done) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(20.dp),
+                                        )
+                                        Spacer(Modifier.width(8.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            CompositionLocalProvider(
+                                                LocalLayoutDirection provides if (rtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+                                            ) {
+                                                Text(
+                                                    text = item.task,
+                                                    style = MaterialTheme.typography.bodyMedium,
+                                                    textDecoration = if (item.done) TextDecoration.LineThrough else TextDecoration.None,
+                                                )
+                                            }
+                                            val meta = listOfNotNull(
+                                                item.owner.takeIf { it.isNotBlank() && !it.equals("Unassigned", true) },
+                                                item.dueHint.takeIf { it.isNotBlank() },
+                                            ).joinToString(" · ")
+                                            if (meta.isNotBlank()) {
+                                                Text(
+                                                    text = meta,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                                if (actionBundle.decisions.isNotEmpty()) {
+                                    Spacer(Modifier.height(8.dp))
+                                    Text(
+                                        text = "Key Decisions",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    actionBundle.decisions.forEach { dec ->
+                                        Text(
+                                            text = "• $dec",
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            modifier = Modifier.padding(vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            } else {
+                                Text(
+                                    text = "Tap Extract to pull action items with owners, decisions & a follow-up email.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Speakers & Context Detection Strip
             if (recording.speakers.isNotEmpty()) {
                 item {
@@ -402,6 +547,120 @@ fun RecordingDetailScreen(
                         }
                     }
                 }
+            }
+        }
+    }
+
+    // Native Android Share Bottom Sheet
+    if (showShareSheet) {
+        ModalBottomSheet(onDismissRequest = { showShareSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(bottom = 20.dp),
+            ) {
+                Text(
+                    text = "Share & Export",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                )
+                HorizontalDivider()
+                ListItem(
+                    headlineContent = { Text("Share recording audio (.wav)") },
+                    supportingContent = { Text("Send audio file to WhatsApp, Drive, Mail, etc.") },
+                    leadingContent = { Icon(Icons.Default.AudioFile, null) },
+                    modifier = Modifier.clickable {
+                        showShareSheet = false
+                        onShareAudio()
+                    },
+                )
+                ListItem(
+                    headlineContent = { Text("Share speaker-labeled transcript") },
+                    supportingContent = { Text("Full transcript with speaker names & timestamps") },
+                    leadingContent = { Icon(Icons.Default.Description, null) },
+                    modifier = Modifier.clickable {
+                        showShareSheet = false
+                        val txt = buildAndroidShareText(
+                            recording = recording,
+                            includeSummary = false,
+                            includeActionItems = false,
+                            includeDecisions = false,
+                            includeTranscript = true,
+                            includeSpeakerLabels = true,
+                            includeTimestamps = true,
+                        )
+                        onShareText(recording.title, txt)
+                    },
+                )
+                if (recording.summaryBullets.isNotEmpty()) {
+                    ListItem(
+                        headlineContent = { Text("Share summary & takeaways") },
+                        leadingContent = { Icon(Icons.Default.AutoAwesome, null) },
+                        modifier = Modifier.clickable {
+                            showShareSheet = false
+                            val txt = buildAndroidShareText(
+                                recording = recording,
+                                includeSummary = true,
+                                includeActionItems = false,
+                                includeDecisions = false,
+                                includeTranscript = false,
+                            )
+                            onShareText("${recording.title} — Summary", txt)
+                        },
+                    )
+                }
+                if (actionBundle != null && actionBundle.actionItems.isNotEmpty()) {
+                    ListItem(
+                        headlineContent = { Text("Share action items & decisions") },
+                        supportingContent = { Text("${actionBundle.actionItems.size} tasks with owners") },
+                        leadingContent = { Icon(Icons.Default.CheckBox, null) },
+                        modifier = Modifier.clickable {
+                            showShareSheet = false
+                            val txt = buildAndroidShareText(
+                                recording = recording,
+                                actionBundle = actionBundle,
+                                includeSummary = false,
+                                includeActionItems = true,
+                                includeDecisions = true,
+                                includeTranscript = false,
+                            )
+                            onShareText("${recording.title} — Action Items", txt)
+                        },
+                    )
+                }
+                if (actionBundle != null && actionBundle.followUpEmail.body.isNotBlank()) {
+                    ListItem(
+                        headlineContent = { Text("Share follow-up email draft") },
+                        supportingContent = { Text(actionBundle.followUpEmail.subject) },
+                        leadingContent = { Icon(Icons.Default.Email, null) },
+                        modifier = Modifier.clickable {
+                            showShareSheet = false
+                            onShareText(actionBundle.followUpEmail.subject, actionBundle.followUpEmail.body)
+                        },
+                    )
+                }
+                ListItem(
+                    headlineContent = { Text("Share full package (.md document)") },
+                    supportingContent = { Text("Summary, action items, decisions & speaker transcript") },
+                    leadingContent = { Icon(Icons.Default.Share, null) },
+                    modifier = Modifier.clickable {
+                        showShareSheet = false
+                        val md = buildAndroidShareText(
+                            recording = recording,
+                            actionBundle = actionBundle,
+                            includeSummary = true,
+                            includeActionItems = true,
+                            includeDecisions = true,
+                            includeTranscript = true,
+                            includeSpeakerLabels = true,
+                            includeTimestamps = true,
+                            markdown = true,
+                        )
+                        onShareMarkdownFile(recording.title, md)
+                    },
+                )
             }
         }
     }

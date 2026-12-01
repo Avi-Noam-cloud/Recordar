@@ -126,6 +126,105 @@ data class SummaryResult(
     val tags: List<String> = emptyList(),
 )
 
+@Serializable
+data class ActionItem(
+    val id: String,
+    val task: String,
+    val owner: String = "Unassigned",
+    val dueHint: String = "",
+    val priority: String = "medium",
+    val done: Boolean = false,
+)
+
+@Serializable
+data class FollowUpEmail(
+    val subject: String = "",
+    val body: String = "",
+)
+
+@Serializable
+data class ActionItemsBundle(
+    val actionItems: List<ActionItem> = emptyList(),
+    val decisions: List<String> = emptyList(),
+    val followUpEmail: FollowUpEmail = FollowUpEmail(),
+)
+
+fun buildAndroidShareText(
+    recording: RecordingDoc,
+    actionBundle: ActionItemsBundle? = null,
+    includeSummary: Boolean = true,
+    includeActionItems: Boolean = true,
+    includeDecisions: Boolean = true,
+    includeTranscript: Boolean = true,
+    includeSpeakerLabels: Boolean = true,
+    includeTimestamps: Boolean = true,
+    markdown: Boolean = false,
+): String {
+    val speakerMap = recording.speakers.associate { it.id to it.label }
+    val lines = mutableListOf<String>()
+    lines.add(if (markdown) "# ${recording.title}" else recording.title)
+    val meta = buildList {
+        add(formatRecordingDate(recording.createdAt))
+        add(formatTimestamp(recording.durationSec))
+        if (includeSpeakerLabels && recording.speakers.isNotEmpty()) {
+            add("Speakers: ${recording.speakers.joinToString(", ") { it.label }}")
+        }
+    }.joinToString(" · ")
+    lines.add(if (markdown) "*$meta*" else meta)
+
+    if (includeSummary && recording.summaryBullets.isNotEmpty()) {
+        lines.add("")
+        lines.add(if (markdown) "## Summary" else "Summary:")
+        recording.summaryBullets.forEach { b ->
+            lines.add(if (markdown) "- $b" else "• $b")
+        }
+    }
+
+    val actions = actionBundle?.actionItems.orEmpty()
+    if (includeActionItems && actions.isNotEmpty()) {
+        lines.add("")
+        lines.add(if (markdown) "## Action Items" else "Action Items:")
+        actions.forEach { item ->
+            val box = if (item.done) (if (markdown) "[x]" else "☑") else (if (markdown) "[ ]" else "☐")
+            val owner = if (item.owner.isNotBlank() && !item.owner.equals("Unassigned", ignoreCase = true)) {
+                " — ${item.owner}"
+            } else ""
+            val due = if (item.dueHint.isNotBlank()) " (${item.dueHint})" else ""
+            lines.add(if (markdown) "- $box ${item.task}$owner$due" else "$box ${item.task}$owner$due")
+        }
+    }
+
+    val decisions = actionBundle?.decisions.orEmpty()
+    if (includeDecisions && decisions.isNotEmpty()) {
+        lines.add("")
+        lines.add(if (markdown) "## Key Decisions" else "Key Decisions:")
+        decisions.forEach { d ->
+            lines.add(if (markdown) "- $d" else "• $d")
+        }
+    }
+
+    if (includeTranscript && recording.segments.isNotEmpty()) {
+        lines.add("")
+        lines.add(if (markdown) "## Transcript" else "Transcript:")
+        recording.segments.forEach { seg ->
+            val sp = speakerMap[seg.speakerId] ?: "Speaker"
+            val ts = formatTimestamp(seg.startSec)
+            val prefix = when {
+                includeTimestamps && includeSpeakerLabels ->
+                    if (markdown) "**[$ts] $sp:** " else "[$ts] $sp: "
+                includeSpeakerLabels ->
+                    if (markdown) "**$sp:** " else "$sp: "
+                includeTimestamps ->
+                    if (markdown) "**[$ts]** " else "[$ts] "
+                else -> ""
+            }
+            lines.add("$prefix${seg.text}")
+            if (markdown) lines.add("")
+        }
+    }
+    return lines.joinToString("\n").trim()
+}
+
 data class MeetParticipant(
     val id: String,
     val name: String,

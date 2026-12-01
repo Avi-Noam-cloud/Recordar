@@ -76,6 +76,53 @@ export async function regenerateSummary(params: {
   return data as { title: string; summaryBullets: string[]; tags: string[] };
 }
 
+export interface ActionItem {
+  id: string;
+  task: string;
+  owner: string;
+  dueHint: string;
+  priority: 'high' | 'medium' | 'low';
+  done: boolean;
+}
+
+export interface ActionItemsBundle {
+  actionItems: ActionItem[];
+  decisions: string[];
+  followUpEmail: {
+    subject: string;
+    body: string;
+  };
+  generatedAt?: string;
+}
+
+export async function extractActionItems(params: {
+  title?: string;
+  segments: TranscriptSegment[];
+  speakers: Speaker[];
+  summaryBullets?: string[];
+  targetLanguage: 'same' | 'en' | 'he';
+}): Promise<ActionItemsBundle> {
+  const response = await fetch('/api/action-items', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    throw new Error(data.error || `Action items extraction failed (${response.status})`);
+  }
+  return {
+    actionItems: Array.isArray(data.actionItems) ? (data.actionItems as ActionItem[]) : [],
+    decisions: Array.isArray(data.decisions) ? (data.decisions as string[]) : [],
+    followUpEmail: {
+      subject: String(data.followUpEmail?.subject || `Recap: ${params.title || 'Recording'}`),
+      body: String(data.followUpEmail?.body || ''),
+    },
+    generatedAt: new Date().toISOString(),
+  };
+}
+
 export async function identifySpeakers(params: {
   segments: TranscriptSegment[];
   speakers: Speaker[];
