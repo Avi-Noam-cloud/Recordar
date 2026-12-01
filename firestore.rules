@@ -1,0 +1,457 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net: Deny all access by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Security Primitives ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Validation Blueprints (Anti-Update-Gap) ---
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'preferredLanguage',
+          'theme',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'email',
+          'photoURL',
+          'preferredLanguage',
+          'theme',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && data.displayName is string && data.displayName.size() <= 120
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 256
+        && data.photoURL is string && data.photoURL.size() <= 512
+        && data.preferredLanguage is string && data.preferredLanguage in ['auto', 'en', 'he', 'mixed']
+        && data.theme is string && data.theme in ['system', 'light', 'dark']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRecording(data, userId, recordingId) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'title',
+          'languageMode',
+          'detectedLanguage',
+          'durationSec',
+          'audioMimeType',
+          'hasCloudAudio',
+          'audioChunkCount',
+          'waveform',
+          'speakers',
+          'segments',
+          'summaryBullets',
+          'tags',
+          'searchText',
+          'status',
+          'deviceLabel',
+          'isStarred',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'title',
+          'languageMode',
+          'detectedLanguage',
+          'durationSec',
+          'audioMimeType',
+          'hasCloudAudio',
+          'audioChunkCount',
+          'waveform',
+          'speakers',
+          'segments',
+          'summaryBullets',
+          'tags',
+          'bookmarks',
+          'soundEvents',
+          'folder',
+          'locationLabel',
+          'shareId',
+          'searchText',
+          'status',
+          'deviceLabel',
+          'isStarred',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.id)
+        && data.id == recordingId
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.languageMode is string && data.languageMode in ['auto', 'en', 'he', 'mixed']
+        && data.detectedLanguage is string && data.detectedLanguage in ['en', 'he', 'mixed', 'unknown']
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 43200
+        && data.audioMimeType is string && data.audioMimeType.size() <= 64
+        && data.hasCloudAudio is bool
+        && data.audioChunkCount is int && data.audioChunkCount >= 0 && data.audioChunkCount <= 30
+        && data.waveform is list && data.waveform.size() <= 160
+        && (data.waveform.size() == 0 || data.waveform[0] is number)
+        && data.speakers is list && data.speakers.size() <= 20
+        && (data.speakers.size() == 0 || data.speakers[0] is map)
+        && data.segments is list && data.segments.size() <= 1500
+        && (data.segments.size() == 0 || data.segments[0] is map)
+        && data.summaryBullets is list && data.summaryBullets.size() <= 10
+        && (data.summaryBullets.size() == 0 || data.summaryBullets[0] is string)
+        && data.tags is list && data.tags.size() <= 12
+        && (data.tags.size() == 0 || data.tags[0] is string)
+        && (!('bookmarks' in data) || (data.bookmarks is list && data.bookmarks.size() <= 100 && (data.bookmarks.size() == 0 || data.bookmarks[0] is map)))
+        && (!('soundEvents' in data) || (data.soundEvents is list && data.soundEvents.size() <= 100 && (data.soundEvents.size() == 0 || data.soundEvents[0] is map)))
+        && (!('folder' in data) || (data.folder is string && data.folder.size() <= 64))
+        && (!('locationLabel' in data) || (data.locationLabel is string && data.locationLabel.size() <= 120))
+        && (!('shareId' in data) || (data.shareId is string && data.shareId.size() <= 64))
+        && data.searchText is string && data.searchText.size() <= 100000
+        && data.status is string && data.status in ['transcribing', 'pending', 'ready', 'error']
+        && data.deviceLabel is string && data.deviceLabel.size() <= 64
+        && data.isStarred is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAudioChunk(data, userId, recordingId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'recordingId',
+          'chunkIndex',
+          'data',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'recordingId',
+          'chunkIndex',
+          'data',
+          'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.ownerId == userId
+        && isValidId(data.recordingId)
+        && data.recordingId == recordingId
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 29
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 350000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSharedRecording(data, shareId) {
+      return data.keys().hasAll([
+          'shareId',
+          'ownerId',
+          'recordingId',
+          'title',
+          'detectedLanguage',
+          'durationSec',
+          'audioMimeType',
+          'hasCloudAudio',
+          'audioChunkCount',
+          'waveform',
+          'speakers',
+          'segments',
+          'summaryBullets',
+          'tags',
+          'bookmarks',
+          'soundEvents',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'shareId',
+          'ownerId',
+          'recordingId',
+          'title',
+          'detectedLanguage',
+          'durationSec',
+          'audioMimeType',
+          'hasCloudAudio',
+          'audioChunkCount',
+          'waveform',
+          'speakers',
+          'segments',
+          'summaryBullets',
+          'tags',
+          'bookmarks',
+          'soundEvents',
+          'createdAt'
+        ])
+        && isValidId(data.shareId)
+        && data.shareId == shareId
+        && data.shareId.size() <= 64
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.recordingId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 200
+        && data.detectedLanguage is string && data.detectedLanguage in ['en', 'he', 'mixed', 'unknown']
+        && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 43200
+        && data.audioMimeType is string && data.audioMimeType.size() <= 64
+        && data.hasCloudAudio is bool
+        && data.audioChunkCount is int && data.audioChunkCount >= 0 && data.audioChunkCount <= 30
+        && data.waveform is list && data.waveform.size() <= 160
+        && (data.waveform.size() == 0 || data.waveform[0] is number)
+        && data.speakers is list && data.speakers.size() <= 20
+        && (data.speakers.size() == 0 || data.speakers[0] is map)
+        && data.segments is list && data.segments.size() <= 1500
+        && (data.segments.size() == 0 || data.segments[0] is map)
+        && data.summaryBullets is list && data.summaryBullets.size() <= 10
+        && (data.summaryBullets.size() == 0 || data.summaryBullets[0] is string)
+        && data.tags is list && data.tags.size() <= 12
+        && (data.tags.size() == 0 || data.tags[0] is string)
+        && data.bookmarks is list && data.bookmarks.size() <= 100
+        && (data.bookmarks.size() == 0 || data.bookmarks[0] is map)
+        && data.soundEvents is list && data.soundEvents.size() <= 100
+        && (data.soundEvents.size() == 0 || data.soundEvents[0] is map)
+        && data.createdAt is timestamp;
+    }
+
+    function isValidSharedAudioChunk(data, shareId) {
+      return data.keys().hasAll([
+          'ownerId',
+          'shareId',
+          'chunkIndex',
+          'data',
+          'createdAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'shareId',
+          'chunkIndex',
+          'data',
+          'createdAt'
+        ])
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.shareId)
+        && data.shareId == shareId
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 29
+        && data.data is string && data.data.size() >= 1 && data.data.size() <= 350000
+        && data.createdAt is timestamp;
+    }
+
+    // --- Collection: /users/{userId} (Strict PII Isolation) ---
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(userId)
+        && isOwner(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().email == existing().email
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName',
+            'photoURL',
+            'preferredLanguage',
+            'theme',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(userId) && isOwner(userId);
+
+      // --- Subcollection: /users/{userId}/recordings/{recordingId} ---
+      match /recordings/{recordingId} {
+        allow get: if isOwner(userId)
+          && isValidId(userId)
+          && isValidId(recordingId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(recordingId)
+          && isOwner(userId)
+          && isValidRecording(incoming(), userId, recordingId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/users/$(userId));
+
+        allow update: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(recordingId)
+          && isOwner(userId)
+          && isValidRecording(incoming(), userId, recordingId)
+          && existing().ownerId == request.auth.uid
+          && incoming().id == existing().id
+          && incoming().ownerId == existing().ownerId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            // Action: Toggle Star
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'isStarred',
+              'updatedAt'
+            ])
+            ||
+            // Action: Attach or update trimmed cloud audio metadata
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'hasCloudAudio',
+              'audioChunkCount',
+              'audioMimeType',
+              'durationSec',
+              'waveform',
+              'updatedAt'
+            ])
+            ||
+            // Action: Update share link token
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'shareId',
+              'updatedAt'
+            ])
+            ||
+            // Action: Edit content, speaker labels, bookmarks, sound events, folder, location, or re-transcribe
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'title',
+              'languageMode',
+              'detectedLanguage',
+              'durationSec',
+              'audioMimeType',
+              'hasCloudAudio',
+              'audioChunkCount',
+              'waveform',
+              'speakers',
+              'segments',
+              'summaryBullets',
+              'tags',
+              'bookmarks',
+              'soundEvents',
+              'folder',
+              'locationLabel',
+              'searchText',
+              'status',
+              'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(userId)
+          && isValidId(recordingId)
+          && isOwner(userId)
+          && existing().ownerId == request.auth.uid;
+
+        // --- Subcollection: /users/{userId}/recordings/{recordingId}/audioChunks/{chunkId} ---
+        match /audioChunks/{chunkId} {
+          allow get: if isOwner(userId)
+            && isValidId(userId)
+            && isValidId(recordingId)
+            && isValidId(chunkId)
+            && existing().ownerId == request.auth.uid;
+
+          allow list: if isOwner(userId)
+            && existing().ownerId == request.auth.uid;
+
+          allow create: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(recordingId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && isValidAudioChunk(incoming(), userId, recordingId)
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/recordings/$(recordingId))
+            && get(/databases/$(database)/documents/users/$(userId)/recordings/$(recordingId)).data.ownerId == request.auth.uid;
+
+          allow update: if false;
+
+          allow delete: if isVerifiedUser()
+            && isValidId(userId)
+            && isValidId(recordingId)
+            && isValidId(chunkId)
+            && isOwner(userId)
+            && existing().ownerId == request.auth.uid;
+        }
+      }
+    }
+
+    // --- Collection: /sharedRecordings/{shareId} (Unguessable Read-Only Public Links, Zero PII) ---
+    match /sharedRecordings/{shareId} {
+      allow get: if isValidId(shareId);
+      allow list: if false;
+
+      allow create: if isVerifiedUser()
+        && isValidId(shareId)
+        && isValidSharedRecording(incoming(), shareId)
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/users/$(request.auth.uid)/recordings/$(incoming().recordingId));
+
+      allow update: if false;
+
+      allow delete: if isVerifiedUser()
+        && isValidId(shareId)
+        && existing().ownerId == request.auth.uid;
+
+      match /audioChunks/{chunkId} {
+        allow get: if isValidId(shareId) && isValidId(chunkId);
+        allow list: if isValidId(shareId) && existing().shareId == shareId;
+
+        allow create: if isVerifiedUser()
+          && isValidId(shareId)
+          && isValidId(chunkId)
+          && isValidSharedAudioChunk(incoming(), shareId)
+          && incoming().createdAt == request.time
+          && exists(/databases/$(database)/documents/sharedRecordings/$(shareId))
+          && get(/databases/$(database)/documents/sharedRecordings/$(shareId)).data.ownerId == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(shareId)
+          && isValidId(chunkId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+  }
+}

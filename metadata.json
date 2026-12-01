@@ -1,0 +1,6 @@
+{
+  "name": "Kola Recorder",
+  "description": "Google Pixel inspired voice recorder with automatic English, Hebrew, and mixed bilingual transcription, speaker labels, and Google Account sync for Android and Mac.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

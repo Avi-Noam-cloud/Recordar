@@ -1,0 +1,375 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile and preferences synced across Android and Mac devices.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "User display name from Google Account."
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "maxLength": 256,
+          "description": "Verified Google Account email address (PII, strictly owner-only)."
+        },
+        "photoURL": {
+          "type": "string",
+          "maxLength": 512,
+          "description": "Optional Google profile photo URL."
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["auto", "en", "he", "mixed"],
+          "description": "Default transcription language mode."
+        },
+        "theme": {
+          "type": "string",
+          "enum": ["system", "light", "dark"],
+          "description": "Preferred color theme."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the profile was last updated."
+        }
+      },
+      "required": [
+        "uid",
+        "displayName",
+        "email",
+        "photoURL",
+        "preferredLanguage",
+        "theme",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Recording": {
+      "title": "Recording",
+      "description": "Voice recording metadata, bilingual English/Hebrew/Mixed transcript, speaker labels, bookmarks, sound events, folder, location, and waveform peaks.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Unique recording document ID."
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "UID of the user who owns this recording."
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200,
+          "description": "Recording title (AI-generated or user-edited)."
+        },
+        "languageMode": {
+          "type": "string",
+          "enum": ["auto", "en", "he", "mixed"],
+          "description": "Language mode chosen for transcription."
+        },
+        "detectedLanguage": {
+          "type": "string",
+          "enum": ["en", "he", "mixed", "unknown"],
+          "description": "Detected dominant language of the recording."
+        },
+        "durationSec": {
+          "type": "number",
+          "description": "Audio duration in seconds."
+        },
+        "audioMimeType": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "MIME type of the recorded audio."
+        },
+        "hasCloudAudio": {
+          "type": "boolean",
+          "description": "Whether audio chunks are stored in Firestore for cross-device playback."
+        },
+        "audioChunkCount": {
+          "type": "number",
+          "description": "Number of audio chunks stored in the audioChunks subcollection (0 to 30)."
+        },
+        "waveform": {
+          "type": "array",
+          "description": "Normalized amplitude peaks (up to 160 values between 0 and 1)."
+        },
+        "speakers": {
+          "type": "array",
+          "description": "Speaker label definitions (up to 20 speakers)."
+        },
+        "segments": {
+          "type": "array",
+          "description": "Timestamped, speaker-labeled transcript segments (up to 1500 items)."
+        },
+        "summaryBullets": {
+          "type": "array",
+          "description": "Concise AI-generated summary bullet points (up to 10 items)."
+        },
+        "tags": {
+          "type": "array",
+          "description": "Topic tags extracted from the recording (up to 12 items)."
+        },
+        "bookmarks": {
+          "type": "array",
+          "description": "User-flagged timestamped moment bookmarks (up to 100 items)."
+        },
+        "soundEvents": {
+          "type": "array",
+          "description": "Detected non-speech acoustic events such as Music, Laughter, Applause (up to 100 items)."
+        },
+        "folder": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional user folder or project name."
+        },
+        "locationLabel": {
+          "type": "string",
+          "maxLength": 120,
+          "description": "Optional user-approved place or city label."
+        },
+        "shareId": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Optional public read-only share token ID."
+        },
+        "searchText": {
+          "type": "string",
+          "maxLength": 100000,
+          "description": "Lowercased concatenated transcript, speakers, sound events, and metadata for instant bilingual search."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["transcribing", "pending", "ready", "error"],
+          "description": "Current transcription pipeline status."
+        },
+        "deviceLabel": {
+          "type": "string",
+          "maxLength": 64,
+          "description": "Originating device label (e.g., Android, Mac, Web)."
+        },
+        "isStarred": {
+          "type": "boolean",
+          "description": "Whether the user starred/pinned this recording."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the recording was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the recording was last updated."
+        }
+      },
+      "required": [
+        "id",
+        "ownerId",
+        "title",
+        "languageMode",
+        "detectedLanguage",
+        "durationSec",
+        "audioMimeType",
+        "hasCloudAudio",
+        "audioChunkCount",
+        "waveform",
+        "speakers",
+        "segments",
+        "summaryBullets",
+        "tags",
+        "searchText",
+        "status",
+        "deviceLabel",
+        "isStarred",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AudioChunk": {
+      "title": "AudioChunk",
+      "description": "Base64-encoded chunk of voice audio enabling cross-device playback sync within Firestore document size limits.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recordingId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "number"
+        },
+        "data": {
+          "type": "string",
+          "maxLength": 350000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "recordingId", "chunkIndex", "data", "createdAt"]
+    },
+    "SharedRecording": {
+      "title": "SharedRecording",
+      "description": "Read-only public snapshot of a shared recording with no owner PII.",
+      "type": "object",
+      "properties": {
+        "shareId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "recordingId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "detectedLanguage": {
+          "type": "string",
+          "enum": ["en", "he", "mixed", "unknown"]
+        },
+        "durationSec": {
+          "type": "number"
+        },
+        "audioMimeType": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "hasCloudAudio": {
+          "type": "boolean"
+        },
+        "audioChunkCount": {
+          "type": "number"
+        },
+        "waveform": {
+          "type": "array"
+        },
+        "speakers": {
+          "type": "array"
+        },
+        "segments": {
+          "type": "array"
+        },
+        "summaryBullets": {
+          "type": "array"
+        },
+        "tags": {
+          "type": "array"
+        },
+        "bookmarks": {
+          "type": "array"
+        },
+        "soundEvents": {
+          "type": "array"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "shareId",
+        "ownerId",
+        "recordingId",
+        "title",
+        "detectedLanguage",
+        "durationSec",
+        "audioMimeType",
+        "hasCloudAudio",
+        "audioChunkCount",
+        "waveform",
+        "speakers",
+        "segments",
+        "summaryBullets",
+        "tags",
+        "bookmarks",
+        "soundEvents",
+        "createdAt"
+      ]
+    },
+    "SharedAudioChunk": {
+      "title": "SharedAudioChunk",
+      "description": "Read-only chunk of shared audio for public share links.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shareId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "chunkIndex": {
+          "type": "number"
+        },
+        "data": {
+          "type": "string",
+          "maxLength": 350000
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["ownerId", "shareId", "chunkIndex", "data", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user profile and preferences document strictly owned by userId."
+    },
+    "/users/{userId}/recordings/{recordingId}": {
+      "schema": { "$ref": "#/entities/Recording" },
+      "description": "User's synced voice recordings with bilingual transcripts, speaker labels, bookmarks, sound events, folders, and summaries."
+    },
+    "/users/{userId}/recordings/{recordingId}/audioChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/AudioChunk" },
+      "description": "Chunked audio payload for cross-device playback sync across Android and Mac."
+    },
+    "/sharedRecordings/{shareId}": {
+      "schema": { "$ref": "#/entities/SharedRecording" },
+      "description": "Read-only public recording snapshot accessible only by exact unguessable shareId."
+    },
+    "/sharedRecordings/{shareId}/audioChunks/{chunkId}": {
+      "schema": { "$ref": "#/entities/SharedAudioChunk" },
+      "description": "Read-only audio chunks for a shared recording link."
+    }
+  }
+}

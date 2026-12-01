@@ -1,0 +1,105 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@layer base {
+  :root {
+    --font-sans: "Plus Jakarta Sans", "Heebo", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-hebrew: "Heebo", "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  .font-mono-tabular {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .bidi-plaintext {
+    unicode-bidi: plaintext;
+  }
+}
+
+/* Subtle Material You scrollbar styling */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(116, 121, 117, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(116, 121, 117, 0.48);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@layer base {
+  button,
+  a,
+  select,
+  [role="button"] {
+    touch-action: manipulation;
+  }
+}
+
+/* Hide scrollbars cleanly for horizontal chip bars & watch lists */
+.no-scrollbar,
+.watch-scroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.no-scrollbar::-webkit-scrollbar,
+.watch-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* Safe-area inset utilities for notched iOS/Android PWAs */
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* Touch-friendly range slider thumbs for audio trimming & clip selection */
+input[type="range"].touch-slider {
+  height: 28px;
+}
+
+input[type="range"].touch-slider::-webkit-slider-thumb {
+  width: 22px;
+  height: 22px;
+}
+
+@media (max-width: 320px) {
+  html,
+  body {
+    background-color: #000000;
+    color: #F1F4F2;
+    overscroll-behavior: contain;
+  }
+}
