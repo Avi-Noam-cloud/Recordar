@@ -87,6 +87,10 @@ private fun RecordarAppHost(
 
     var pendingStartMeetCall by remember { mutableStateOf<MeetCallInfo?>(null) }
     var showMeetSheetForRecord by remember { mutableStateOf(false) }
+    var showCallRecordingDialog by remember { mutableStateOf(false) }
+    if (showCallRecordingDialog) {
+        com.recordar.android.ui.screens.CallRecordingDialog(onDismiss = { showCallRecordingDialog = false })
+    }
     var showMeetSheetForLink by remember { mutableStateOf(false) }
     var authError by remember { mutableStateOf<String?>(null) }
 
@@ -284,6 +288,7 @@ private fun RecordarAppHost(
                     onSelectRecording = { viewModel.selectRecording(it) },
                     onToggleStar = { viewModel.toggleStar(it) },
                     onSignOut = { viewModel.signOut() },
+                    onOpenCallRecording = { showCallRecordingDialog = true },
                 )
             }
         }

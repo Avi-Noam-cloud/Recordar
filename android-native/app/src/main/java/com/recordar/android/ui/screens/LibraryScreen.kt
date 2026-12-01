@@ -25,6 +25,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Star
+import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.VideoCall
 import androidx.compose.material.icons.outlined.StarBorder
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -74,9 +75,10 @@ fun LibraryScreen(
     onSelectRecording: (RecordingDoc) -> Unit,
     onToggleStar: (RecordingDoc) -> Unit,
     onSignOut: () -> Unit,
+    onOpenCallRecording: () -> Unit = {},
 ) {
     val dark = isSystemInDarkTheme()
-    val folders = listOf("Meetings", "Work", "Personal", "Ideas")
+    val folders = listOf("Meetings", "Calls", "Work", "Personal", "Ideas")
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
@@ -127,6 +129,9 @@ fun LibraryScreen(
                                 color = if (dark) MeetGreenDark else MeetGreen,
                             )
                         }
+                    }
+                    IconButton(onClick = onOpenCallRecording) {
+                        Icon(imageVector = Icons.Default.Call, contentDescription = "Call recording")
                     }
                     IconButton(onClick = onSignOut) {
                         Icon(

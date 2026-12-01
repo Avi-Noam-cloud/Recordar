@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.runtime.Composable
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -84,90 +85,23 @@ class WearMainActivity : ComponentActivity() {
 @SuppressLint("MissingPermission")
 @Composable
 private fun WearRecordarScreen(activity: ComponentActivity) {
-    val scope = rememberCoroutineScope()
-    var isRecording by remember { mutableStateOf(false) }
-    var isPaused by remember { mutableStateOf(false) }
-    var elapsedSec by remember { mutableDoubleStateOf(0.0) }
-    var level by remember { mutableFloatStateOf(0.08f) }
-    var statusText by remember { mutableStateOf("Tap to record") }
-    var captureJob by remember { mutableStateOf<Job?>(null) }
-    var activeRecorder by remember { mutableStateOf<AudioRecord?>(null) }
+    val state by WearRecorder.state.collectAsStateWithLifecycle()
+    val isRecording = state.isRecording
+    val isPaused = state.isPaused
+    val elapsedSec = state.elapsedSec
+    val level = state.level
+    val statusText = state.status
 
-    fun stopCapture() {
-        isRecording = false
-        isPaused = false
-        runCatching { activeRecorder?.stop() }
-        activeRecorder?.release()
-        activeRecorder = null
-        captureJob?.cancel()
-        captureJob = null
-        statusText = "Saved (${formatWatchTime(elapsedSec)})"
-        elapsedSec = 0.0
-        level = 0.08f
-    }
+    fun startCapture() = WearRecordingService.send(activity, WearRecordingService.ACTION_START)
+    fun stopCapture() = WearRecordingService.send(activity, WearRecordingService.ACTION_STOP)
 
-    fun startCapture() {
-        val sampleRate = 16_000
-        val minBuf = AudioRecord.getMinBufferSize(
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT
-        ).coerceAtLeast(sampleRate / 2)
-
-        val rec = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_RECOGNITION,
-            sampleRate,
-            AudioFormat.CHANNEL_IN_MONO,
-            AudioFormat.ENCODING_PCM_16BIT,
-            minBuf * 2
-        )
-        if (rec.state != AudioRecord.STATE_INITIALIZED) {
-            rec.release()
-            statusText = "Mic unavailable"
-            return
-        }
-
-        val outFile = File(activity.filesDir, "wear_rec_${System.currentTimeMillis()}.pcm")
-        activeRecorder = rec
-        isRecording = true
-        isPaused = false
-        elapsedSec = 0.0
-        statusText = "Recording"
-        rec.startRecording()
-
-        captureJob = scope.launch(Dispatchers.IO) {
-            val shorts = ShortArray(1600)
-            var totalBytes = 0L
-            FileOutputStream(outFile).use { fos ->
-                val bytes = ByteArray(shorts.size * 2)
-                while (isActive && isRecording) {
-                    val read = rec.read(shorts, 0, shorts.size)
-                    if (read <= 0 || isPaused) continue
-                    var sumSq = 0.0
-                    for (i in 0 until read) {
-                        val s = shorts[i].toInt()
-                        sumSq += s * s
-                        bytes[i * 2] = (s and 0xFF).toByte()
-                        bytes[i * 2 + 1] = ((s shr 8) and 0xFF).toByte()
-                    }
-                    fos.write(bytes, 0, read * 2)
-                    totalBytes += read * 2
-                    val rms = sqrt(sumSq / read) / 32768.0
-                    level = (rms * 4.5).coerceIn(0.08, 1.0).toFloat()
-                    elapsedSec = totalBytes.toDouble() / (sampleRate * 2.0)
-                }
-            }
-        }
-    }
+    // Retry sending anything left on the watch whenever the app is opened
+    androidx.compose.runtime.LaunchedEffect(Unit) { WearRecorder.syncInBackground(activity) }
 
     val permLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) startCapture() else statusText = "Mic permission denied"
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { if (isRecording) stopCapture() }
+        if (granted) startCapture() else WearRecorder.update { it.copy(status = "Mic permission denied") }
     }
 
     Scaffold(
@@ -241,8 +175,7 @@ private fun WearRecordarScreen(activity: ComponentActivity) {
                     Row(horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
                         Button(
                             onClick = {
-                                isPaused = !isPaused
-                                statusText = if (isPaused) "Paused" else "Recording"
+                                WearRecordingService.send(activity, WearRecordingService.ACTION_TOGGLE_PAUSE)
                             },
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(backgroundColor = Color(0xFF232724)),
@@ -270,11 +203,4 @@ private fun WearRecordarScreen(activity: ComponentActivity) {
             }
         }
     }
-}
-
-private fun formatWatchTime(sec: Double): String {
-    val total = sec.coerceAtLeast(0.0).toInt()
-    val m = total / 60
-    val s = total % 60
-    return String.format(Locale.US, "%02d:%02d", m, s)
 }

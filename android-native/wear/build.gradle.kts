@@ -58,4 +58,7 @@ dependencies {
     implementation(libs.wear.compose.foundation)
     implementation(libs.okhttp)
     implementation(libs.kotlinx.coroutines.android)
+    implementation(libs.kotlinx.coroutines.play.services)
+    implementation(libs.play.services.wearable)
+    implementation(libs.androidx.lifecycle.runtime.compose)
 }

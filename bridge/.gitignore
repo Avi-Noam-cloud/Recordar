@@ -1,0 +1,7 @@
+config.json
+state.json
+cache/
+secrets/
+venv/
+__pycache__/
+*.log

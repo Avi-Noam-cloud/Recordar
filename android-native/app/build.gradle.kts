@@ -97,6 +97,9 @@ dependencies {
     implementation(libs.play.services.auth)
 
     implementation(libs.okhttp)
+    implementation(libs.shizuku.api)
+    implementation(libs.play.services.wearable)
+    implementation(libs.shizuku.provider)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.kotlinx.coroutines.play.services)

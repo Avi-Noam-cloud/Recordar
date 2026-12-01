@@ -32,7 +32,8 @@ class RecordarApiClient(
 
     private val client = OkHttpClient.Builder()
         .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(180, TimeUnit.SECONDS)
+        // Transcription of quiet or long audio can take several minutes on the server
+        .readTimeout(600, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 

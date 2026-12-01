@@ -1,0 +1,10 @@
+{
+  "service_account": "/home/claude/recordar-bridge/secrets/firebase-service-account.json",
+  "firestore_database": "ai-studio-9703fbd4-d69b-4af5-bd9b-8ce15553f616",
+  "owner_emails": ["you@example.com"],
+  "recordar_api": "https://recordar.ai.studio",
+  "todoist_token_file": "/home/claude/recordar-bridge/secrets/todoist_token",
+  "todoist_project_id": "",
+  "todoist_label": "Claude",
+  "poll_seconds": 120
+}

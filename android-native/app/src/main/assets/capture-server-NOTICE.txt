@@ -1,0 +1,3 @@
+capture-server.jar is the unmodified scrcpy server (version 5.0.1),
+Copyright (C) Genymobile and Romain Vimont, licensed under the Apache License 2.0.
+https://github.com/Genymobile/scrcpy

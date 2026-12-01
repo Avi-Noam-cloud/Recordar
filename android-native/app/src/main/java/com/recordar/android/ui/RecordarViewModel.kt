@@ -113,6 +113,16 @@ class RecordarViewModel(application: Application) : AndroidViewModel(application
         auth.addAuthStateListener(authListener)
         observeLiveChunks()
         observeFinishedRecordings()
+        processPendingCallRecordings()
+    }
+
+    /** Saves any call recordings that could not be processed in the background. */
+    private fun processPendingCallRecordings() {
+        val app = getApplication<Application>()
+        com.recordar.android.calls.CallWatchService.sync(app)
+        viewModelScope.launch {
+            runCatching { com.recordar.android.calls.CallRecordingProcessor.processPending(app) }
+        }
     }
 
     private fun observeUserRecordings(uid: String) {
