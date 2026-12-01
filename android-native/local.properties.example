@@ -1,0 +1,4 @@
+# Copy these keys into android-native/local.properties (never commit real secrets)
+RECORDAR_API_BASE_URL=https://ais-pre-6eyyulxwha7rlne46o7b4q-156388207191.europe-west2.run.app
+FIREBASE_WEB_CLIENT_ID=YOUR_FIREBASE_WEB_OAUTH_CLIENT_ID
+FIRESTORE_DATABASE_ID=ai-studio-9703fbd4-d69b-4af5-bd9b-8ce15553f616
