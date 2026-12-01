@@ -9,6 +9,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.Query
 import com.recordar.android.BuildConfig
+import com.recordar.android.audio.AacEncoder
 import com.recordar.android.model.Bookmark
 import com.recordar.android.model.LanguageMode
 import com.recordar.android.model.RecordingDoc
@@ -111,7 +112,7 @@ class RecordarRepository(
             "durationSec" to recording.durationSec.coerceIn(0.0, 43200.0),
             "audioMimeType" to recording.audioMimeType.take(64),
             "hasCloudAudio" to recording.hasCloudAudio,
-            "audioChunkCount" to recording.audioChunkCount.coerceIn(0, 30),
+            "audioChunkCount" to recording.audioChunkCount.coerceIn(0, MAX_CLOUD_AUDIO_CHUNKS),
             "waveform" to recording.waveform.take(160).map { it.toDouble() },
             "speakers" to recording.speakers.take(20).map {
                 mapOf("id" to it.id, "label" to it.label.take(48), "colorIndex" to safeColorIndex(it.colorIndex))
@@ -231,25 +232,49 @@ class RecordarRepository(
         localAudioFile(recordingId).delete()
     }
 
-    suspend fun syncAudioFileToCloud(uid: String, recordingId: String, wavFile: File) = withContext(Dispatchers.IO) {
+    /** Copies a finished recording into the playback cache so it can be played right away. */
+    suspend fun cacheLocalAudio(recordingId: String, wavFile: File): File = withContext(Dispatchers.IO) {
         val cached = localAudioFile(recordingId)
         if (wavFile.absolutePath != cached.absolutePath) {
             wavFile.copyTo(cached, overwrite = true)
         }
+        cached
+    }
 
-        val bytes = cached.readBytes()
-        val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-        val chunkSize = 300_000
-        val chunks = base64.chunked(chunkSize)
-        if (chunks.size > 30) {
-            // Exceeds Firestore chunk budget (~7MB WAV); keep locally on device
-            return@withContext
+    /** Compresses a WAV recording to AAC for transcription and cloud sync. Null if encoding fails. */
+    suspend fun compressForUpload(recordingId: String, wavFile: File): File? = withContext(Dispatchers.IO) {
+        val out = File(context.cacheDir, "upload_${sanitizeId(recordingId)}.m4a")
+        runCatching { AacEncoder.encodeWavToM4a(wavFile, out) }.getOrNull()
+    }
+
+    /**
+     * Uploads audio as base64 chunks under users/{uid}/recordings/{id}/audioChunks, in the same
+     * layout the web app reads. Returns false when the file is over the chunk budget.
+     */
+    suspend fun syncAudioFileToCloud(
+        uid: String,
+        recordingId: String,
+        audioFile: File,
+        mimeType: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val base64 = Base64.encodeToString(audioFile.readBytes(), Base64.NO_WRAP)
+        val chunks = base64.chunked(AUDIO_CHUNK_CHAR_SIZE)
+        if (chunks.isEmpty() || chunks.size > MAX_CLOUD_AUDIO_CHUNKS) {
+            return@withContext false
         }
 
         val recRef = db.collection("users").document(uid).collection("recordings").document(recordingId)
+        val chunkCol = recRef.collection("audioChunks")
+
+        // Remove chunks left by an earlier upload so stale data is never stitched in
+        val existing = chunkCol.whereEqualTo("ownerId", uid).get().await()
+        for (doc in existing.documents) {
+            doc.reference.delete().await()
+        }
+
         chunks.forEachIndexed { idx, chunkStr ->
-            recRef.collection("audioChunks")
-                .document("chunk_$idx")
+            chunkCol
+                .document("chunk_" + idx.toString().padStart(3, '0'))
                 .set(
                     mapOf(
                         "ownerId" to uid,
@@ -266,10 +291,11 @@ class RecordarRepository(
             mapOf(
                 "hasCloudAudio" to true,
                 "audioChunkCount" to chunks.size,
-                "audioMimeType" to "audio/wav",
+                "audioMimeType" to mimeType.take(64),
                 "updatedAt" to FieldValue.serverTimestamp(),
             )
         ).await()
+        true
     }
 
     suspend fun ensureLocalAudioFile(uid: String, recording: RecordingDoc): File? = withContext(Dispatchers.IO) {
@@ -282,16 +308,149 @@ class RecordarRepository(
             .collection("recordings")
             .document(recording.id)
             .collection("audioChunks")
-            .orderBy("chunkIndex", Query.Direction.ASCENDING)
+            .whereEqualTo("ownerId", uid)
             .get()
             .await()
+        if (snap.isEmpty) return@withContext null
+        // Sorted here instead of in the query, which would need a composite Firestore index
+        val ordered = snap.documents.sortedBy { (it.getLong("chunkIndex") ?: 0L) }
 
-        val joined = snap.documents.joinToString("") { it.getString("data").orEmpty() }
-        if (joined.isBlank()) return@withContext null
-
-        val rawBytes = Base64.decode(joined, Base64.DEFAULT)
-        cached.writeBytes(rawBytes)
+        // Chunk sizes are multiples of 4 base64 chars, so each chunk decodes on its own.
+        // Writing chunk by chunk keeps long recordings out of memory.
+        val partial = File(cached.parentFile, cached.name + ".part")
+        partial.outputStream().use { out ->
+            for (doc in ordered) {
+                val data = doc.getString("data").orEmpty()
+                if (data.isNotEmpty()) out.write(Base64.decode(data, Base64.DEFAULT))
+            }
+        }
+        if (partial.length() <= 64) {
+            partial.delete()
+            return@withContext null
+        }
+        cached.delete()
+        partial.renameTo(cached)
         cached
+    }
+
+    /**
+     * Returns this recording's audio as a properly named, compressed file for sharing.
+     * Phone recordings are cached as WAV and get compressed to AAC; audio that came from
+     * the web app is already compressed and is only given the right extension.
+     */
+    suspend fun shareableAudioFile(uid: String, recording: RecordingDoc, baseName: String): Pair<File, String>? =
+        withContext(Dispatchers.IO) {
+            val local = ensureLocalAudioFile(uid, recording) ?: return@withContext null
+            val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+            val head = ByteArray(12)
+            val read = local.inputStream().use { it.read(head) }
+            val isWav = read >= 12 && String(head, 0, 4, Charsets.US_ASCII) == "RIFF"
+            if (isWav) {
+                val out = File(dir, "$baseName.m4a")
+                AacEncoder.encodeWavToM4a(local, out)
+                return@withContext out to AacEncoder.MIME_TYPE
+            }
+            val isMp4 = read >= 12 && String(head, 4, 4, Charsets.US_ASCII) == "ftyp"
+            val isOgg = read >= 4 && String(head, 0, 4, Charsets.US_ASCII) == "OggS"
+            val isWebm = read >= 4 && head[0] == 0x1A.toByte() && head[1] == 0x45.toByte()
+            val (ext, mime) = when {
+                isMp4 -> "m4a" to "audio/mp4"
+                isWebm -> "webm" to "audio/webm"
+                isOgg -> "ogg" to "audio/ogg"
+                recording.audioMimeType.contains("mpeg") || recording.audioMimeType.contains("mp3") -> "mp3" to "audio/mpeg"
+                else -> "webm" to recording.audioMimeType.ifBlank { "audio/webm" }
+            }
+            val out = File(dir, "$baseName.$ext")
+            local.copyTo(out, overwrite = true)
+            out to mime
+        }
+
+    /**
+     * Publishes a read-only public copy under sharedRecordings/{shareId}, in the layout the
+     * web app's share page reads. Audio is included when it fits the chunk budget.
+     */
+    suspend fun publishSharedRecording(
+        uid: String,
+        recording: RecordingDoc,
+        audio: Pair<File, String>?,
+    ): String = withContext(Dispatchers.IO) {
+        val tokenBytes = ByteArray(16).also { java.security.SecureRandom().nextBytes(it) }
+        val shareId = "sh_" + tokenBytes.joinToString("") { "%02x".format(it) }
+
+        val chunks = audio?.first
+            ?.let { Base64.encodeToString(it.readBytes(), Base64.NO_WRAP).chunked(AUDIO_CHUNK_CHAR_SIZE) }
+            ?.takeIf { it.isNotEmpty() && it.size <= MAX_CLOUD_AUDIO_CHUNKS }
+
+        val shareRef = db.collection("sharedRecordings").document(shareId)
+        shareRef.set(
+            mapOf(
+                "shareId" to shareId,
+                "ownerId" to uid,
+                "recordingId" to sanitizeId(recording.id),
+                "title" to recording.title.take(200).ifBlank { "Untitled Recording" },
+                "detectedLanguage" to recording.detectedLanguage.takeIf { it in setOf("en", "he", "mixed", "unknown") }.orEmpty().ifBlank { "unknown" },
+                "durationSec" to recording.durationSec.coerceIn(0.0, 43200.0),
+                "audioMimeType" to (audio?.second ?: recording.audioMimeType).substringBefore(';').take(64),
+                "hasCloudAudio" to (chunks != null),
+                "audioChunkCount" to (chunks?.size ?: 0),
+                "waveform" to recording.waveform.take(160).map { it.toDouble() },
+                "speakers" to recording.speakers.take(20).map {
+                    mapOf("id" to it.id, "label" to it.label.take(48), "colorIndex" to safeColorIndex(it.colorIndex))
+                },
+                "segments" to recording.segments.take(1500).map {
+                    mapOf(
+                        "id" to it.id,
+                        "speakerId" to it.speakerId,
+                        "startSec" to it.startSec,
+                        "endSec" to it.endSec,
+                        "text" to it.text.take(4000),
+                        "language" to it.language
+                    )
+                },
+                "summaryBullets" to recording.summaryBullets.take(10),
+                "tags" to recording.tags.take(12),
+                "bookmarks" to recording.bookmarks.take(100).map {
+                    mapOf("id" to it.id, "timeSec" to it.timeSec, "label" to it.label.take(80))
+                },
+                "soundEvents" to recording.soundEvents.take(100).map {
+                    mapOf("id" to it.id, "type" to it.type.take(32), "startSec" to it.startSec, "endSec" to it.endSec)
+                },
+                "createdAt" to FieldValue.serverTimestamp(),
+            )
+        ).await()
+
+        chunks?.forEachIndexed { idx, chunkStr ->
+            shareRef.collection("audioChunks")
+                .document("chunk_" + idx.toString().padStart(3, '0'))
+                .set(
+                    mapOf(
+                        "ownerId" to uid,
+                        "shareId" to shareId,
+                        "chunkIndex" to idx,
+                        "data" to chunkStr,
+                        "createdAt" to FieldValue.serverTimestamp(),
+                    )
+                )
+                .await()
+        }
+
+        db.collection("users").document(uid).collection("recordings").document(recording.id)
+            .update(mapOf("shareId" to shareId, "updatedAt" to FieldValue.serverTimestamp()))
+            .await()
+        shareId
+    }
+
+    /** Takes a public link down: deletes the shared copy and clears the link on the recording. */
+    suspend fun revokeSharedRecording(uid: String, recordingId: String, shareId: String) = withContext(Dispatchers.IO) {
+        val shareRef = db.collection("sharedRecordings").document(shareId)
+        val chunkSnap = shareRef.collection("audioChunks").whereEqualTo("shareId", shareId).get().await()
+        for (doc in chunkSnap.documents) {
+            doc.reference.delete().await()
+        }
+        shareRef.delete().await()
+        db.collection("users").document(uid).collection("recordings").document(recordingId)
+            .update(mapOf("shareId" to "", "updatedAt" to FieldValue.serverTimestamp()))
+            .await()
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -375,5 +534,11 @@ class RecordarRepository(
             createdAt = (data["createdAt"] as? Timestamp)?.toDate() ?: Date(),
             updatedAt = (data["updatedAt"] as? Timestamp)?.toDate() ?: Date(),
         )
+    }
+
+    companion object {
+        /** Must match AUDIO_CHUNK_CHAR_SIZE / MAX_CLOUD_AUDIO_CHUNKS in the web app and firestore.rules. */
+        const val AUDIO_CHUNK_CHAR_SIZE = 280_000
+        const val MAX_CLOUD_AUDIO_CHUNKS = 240
     }
 }

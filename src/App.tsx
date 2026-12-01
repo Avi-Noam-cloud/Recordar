@@ -589,8 +589,8 @@ export default function App() {
     e.target.value = '';
     if (!file || !user) return;
 
-    if (file.size > 18 * 1024 * 1024) {
-      setBannerError('Please select an audio file under 18MB.');
+    if (file.size > 300 * 1024 * 1024) {
+      setBannerError('Please select an audio file under 300MB.');
       return;
     }
 

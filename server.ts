@@ -514,10 +514,148 @@ app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
 });
 
+// ---------------------------------------------------------------------------
+// Large audio upload relay (Gemini Files API, resumable)
+//
+// Inline audio is limited to ~18MB per Gemini request, and a single HTTP request to this
+// server is limited to ~32MB. Longer audio is therefore sent by the browser in small parts;
+// each part is forwarded to a Gemini resumable upload session. The server keeps no state
+// between parts (the client holds an opaque token), so this works across server instances.
+// ---------------------------------------------------------------------------
+const GEMINI_UPLOAD_HOST = 'generativelanguage.googleapis.com';
+const MAX_LARGE_AUDIO_BYTES = 300 * 1024 * 1024;
+const GEMINI_FILE_URI_PATTERN = /^https:\/\/generativelanguage\.googleapis\.com\/v1beta\/files\/[a-z0-9-]+$/;
+
+function encodeUploadToken(uploadUrl: string): string {
+  return Buffer.from(uploadUrl, 'utf8').toString('base64url');
+}
+
+function decodeUploadToken(token: unknown): string | null {
+  if (typeof token !== 'string' || token.length < 16 || token.length > 4096) return null;
+  try {
+    const url = new URL(Buffer.from(token, 'base64url').toString('utf8'));
+    if (url.protocol !== 'https:' || url.hostname !== GEMINI_UPLOAD_HOST) return null;
+    if (!url.pathname.startsWith('/upload/')) return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+app.post('/api/upload/start', async (req, res) => {
+  try {
+    const { mimeType, sizeBytes } = req.body ?? {};
+    const size = Number(sizeBytes);
+    if (!Number.isFinite(size) || size < 32) {
+      res.status(400).json({ error: 'Audio payload is empty or invalid.' });
+      return;
+    }
+    if (size > MAX_LARGE_AUDIO_BYTES) {
+      res.status(413).json({ error: 'Audio file is too large (max 300MB).' });
+      return;
+    }
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey || apiKey === 'MY_GEMINI_API_KEY') {
+      throw new Error('GEMINI_API_KEY is not configured in the server environment.');
+    }
+    const normalizedMime = normalizeMimeType(typeof mimeType === 'string' ? mimeType : undefined);
+
+    const startResp = await fetch(`https://${GEMINI_UPLOAD_HOST}/upload/v1beta/files`, {
+      method: 'POST',
+      headers: {
+        'x-goog-api-key': apiKey,
+        'X-Goog-Upload-Protocol': 'resumable',
+        'X-Goog-Upload-Command': 'start',
+        'X-Goog-Upload-Header-Content-Length': String(Math.floor(size)),
+        'X-Goog-Upload-Header-Content-Type': normalizedMime,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ file: { display_name: 'recordar-audio' } }),
+    });
+    const uploadUrl = startResp.headers.get('x-goog-upload-url');
+    if (!startResp.ok || !uploadUrl) {
+      const detail = await startResp.text().catch(() => '');
+      throw new Error(`Could not start audio upload (${startResp.status}). ${detail.slice(0, 200)}`);
+    }
+    // Never hand the client a URL that carries the API key
+    if (/[?&]key=/.test(uploadUrl) || decodeUploadToken(encodeUploadToken(uploadUrl)) === null) {
+      throw new Error('Unexpected upload session URL from Gemini.');
+    }
+    res.json({ uploadToken: encodeUploadToken(uploadUrl), mimeType: normalizedMime });
+  } catch (err) {
+    console.error('Upload start error:', err);
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Could not start audio upload.' });
+  }
+});
+
+app.post(
+  '/api/upload/part',
+  express.raw({ type: 'application/octet-stream', limit: '12mb' }),
+  async (req, res) => {
+    try {
+      const uploadUrl = decodeUploadToken(req.query.token);
+      const offset = Number(req.query.offset);
+      const isFinal = req.query.final === '1';
+      const body = req.body;
+      if (!uploadUrl || !Number.isFinite(offset) || offset < 0) {
+        res.status(400).json({ error: 'Invalid upload part request.' });
+        return;
+      }
+      if (!Buffer.isBuffer(body) || body.length === 0) {
+        res.status(400).json({ error: 'Upload part is empty.' });
+        return;
+      }
+
+      const partResp = await fetch(uploadUrl, {
+        method: 'POST',
+        headers: {
+          'Content-Length': String(body.length),
+          'X-Goog-Upload-Offset': String(Math.floor(offset)),
+          'X-Goog-Upload-Command': isFinal ? 'upload, finalize' : 'upload',
+        },
+        body: new Uint8Array(body),
+      });
+      if (!partResp.ok) {
+        const detail = await partResp.text().catch(() => '');
+        throw new Error(`Audio upload part failed (${partResp.status}). ${detail.slice(0, 200)}`);
+      }
+      if (!isFinal) {
+        res.json({ ok: true });
+        return;
+      }
+      const info = (await partResp.json().catch(() => ({}))) as {
+        file?: { uri?: string; name?: string; mimeType?: string; state?: string };
+      };
+      const fileUri = info.file?.uri;
+      if (!fileUri || !GEMINI_FILE_URI_PATTERN.test(fileUri)) {
+        throw new Error('Audio upload finished but Gemini returned no file reference.');
+      }
+      res.json({ ok: true, fileUri, mimeType: info.file?.mimeType || '' });
+    } catch (err) {
+      console.error('Upload part error:', err);
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Audio upload failed.' });
+    }
+  }
+);
+
+/** Waits until an uploaded Gemini file has finished processing and can be used in a prompt. */
+async function waitForGeminiFileActive(ai: GoogleGenAI, fileUri: string): Promise<void> {
+  const name = fileUri.slice(fileUri.indexOf('/files/') + 1);
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const file = await ai.files.get({ name });
+    const state = String(file.state || '');
+    if (state === 'ACTIVE') return;
+    if (state === 'FAILED') throw new Error('Gemini could not process the uploaded audio file.');
+    await new Promise((resolve) => setTimeout(resolve, 2000));
+  }
+  throw new Error('Uploaded audio is still processing. Please try again in a minute.');
+}
+
 app.post('/api/transcribe', async (req, res) => {
   try {
     const {
       audioBase64,
+      fileUri,
       mimeType,
       languageMode = 'auto',
       durationSec = 0,
@@ -525,13 +663,22 @@ app.post('/api/transcribe', async (req, res) => {
       expectedParticipants = [],
     } = req.body ?? {};
 
-    if (typeof audioBase64 !== 'string' || audioBase64.length < 32) {
-      res.status(400).json({ error: 'Audio payload is empty or invalid.' });
-      return;
-    }
-    if (audioBase64.length > 26_000_000) {
-      res.status(413).json({ error: 'Audio file is too large (max ~18MB per transcription request).' });
-      return;
+    // Large audio arrives as a reference to a file uploaded through /api/upload/*
+    const uploadedFileUri = typeof fileUri === 'string' && fileUri ? fileUri : null;
+    if (uploadedFileUri) {
+      if (!GEMINI_FILE_URI_PATTERN.test(uploadedFileUri)) {
+        res.status(400).json({ error: 'Invalid uploaded audio reference.' });
+        return;
+      }
+    } else {
+      if (typeof audioBase64 !== 'string' || audioBase64.length < 32) {
+        res.status(400).json({ error: 'Audio payload is empty or invalid.' });
+        return;
+      }
+      if (audioBase64.length > 26_000_000) {
+        res.status(413).json({ error: 'Audio file is too large (max ~18MB per transcription request).' });
+        return;
+      }
     }
 
     const validModes = new Set(['auto', 'en', 'he', 'mixed']);
@@ -578,12 +725,12 @@ app.post('/api/transcribe', async (req, res) => {
       .filter(Boolean)
       .join('\n');
 
-    const audioPart = {
-      inlineData: {
-        mimeType: normalizedMime,
-        data: audioBase64,
-      },
-    };
+    if (uploadedFileUri) {
+      await waitForGeminiFileActive(ai, uploadedFileUri);
+    }
+    const audioPart = uploadedFileUri
+      ? { fileData: { fileUri: uploadedFileUri, mimeType: normalizedMime } }
+      : { inlineData: { mimeType: normalizedMime, data: audioBase64 as string } };
 
     const structuredResponse = await generateWithFallback(AUDIO_AND_TEXT_MODELS, (model) =>
       ai.models.generateContent({

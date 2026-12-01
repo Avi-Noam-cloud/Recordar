@@ -120,6 +120,8 @@ fun RecordingDetailScreen(
     onShareAudio: () -> Unit,
     onShareText: (subject: String, text: String) -> Unit,
     onShareMarkdownFile: (title: String, markdown: String) -> Unit,
+    onShareLink: () -> Unit = {},
+    onRevokeLink: () -> Unit = {},
 ) {
     val dark = isSystemInDarkTheme()
     val speakerColors = if (dark) SpeakerColorsDark else SpeakerColorsLight
@@ -568,7 +570,27 @@ fun RecordingDetailScreen(
                 )
                 HorizontalDivider()
                 ListItem(
-                    headlineContent = { Text("Share recording audio (.wav)") },
+                    headlineContent = { Text(if (recording.shareId.isBlank()) "Create public web link" else "Share public web link") },
+                    supportingContent = { Text("Anyone with the link can listen and read the transcript") },
+                    leadingContent = { Icon(Icons.Default.Share, null) },
+                    modifier = Modifier.clickable {
+                        showShareSheet = false
+                        onShareLink()
+                    },
+                )
+                if (recording.shareId.isNotBlank()) {
+                    ListItem(
+                        headlineContent = { Text("Remove public web link") },
+                        supportingContent = { Text("The link stops working for everyone") },
+                        leadingContent = { Icon(Icons.Default.DeleteOutline, null) },
+                        modifier = Modifier.clickable {
+                            showShareSheet = false
+                            onRevokeLink()
+                        },
+                    )
+                }
+                ListItem(
+                    headlineContent = { Text("Share recording audio") },
                     supportingContent = { Text("Send audio file to WhatsApp, Drive, Mail, etc.") },
                     leadingContent = { Icon(Icons.Default.AudioFile, null) },
                     modifier = Modifier.clickable {

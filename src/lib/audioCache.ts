@@ -76,7 +76,9 @@ export function blobToBase64(blob: Blob): Promise<string> {
 }
 
 export const AUDIO_CHUNK_CHAR_SIZE = 280_000;
-export const MAX_CLOUD_AUDIO_CHUNKS = 28; // ~5.8MB binary = ~20+ minutes at 32kbps Opus voice
+// 240 chunks = ~50MB binary = ~100 minutes at the recorder's 64kbps mono Opus.
+// Must match the audioChunkCount / chunkIndex caps in firestore.rules and the Android app.
+export const MAX_CLOUD_AUDIO_CHUNKS = 240;
 
 export function splitBase64IntoChunks(base64: string): string[] | null {
   if (!base64 || base64.length > AUDIO_CHUNK_CHAR_SIZE * MAX_CLOUD_AUDIO_CHUNKS) {

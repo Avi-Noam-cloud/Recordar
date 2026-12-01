@@ -6,3 +6,9 @@ coverage/
 *.log
 .env*
 !.env.example
+
+# Android local build files
+android-native/.gradle/
+android-native/**/build/
+android-native/local.properties
+android-native/**/google-services.json

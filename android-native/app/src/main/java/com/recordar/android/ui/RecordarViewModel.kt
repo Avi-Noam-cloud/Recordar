@@ -5,6 +5,8 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import com.recordar.android.BuildConfig
+import com.recordar.android.audio.AacEncoder
 import com.recordar.android.audio.FinishedRecordingAudio
 import com.recordar.android.audio.PlaybackController
 import com.recordar.android.audio.PlaybackState
@@ -243,11 +245,30 @@ class RecordarViewModel(application: Application) : AndroidViewModel(application
         viewModelScope.launch {
             try {
                 repository.createRecording(draft)
+                repository.cacheLocalAudio(recId, audio.wavFile)
+                // Compress once, then use the small file for both cloud sync and transcription
+                val compressed = repository.compressForUpload(recId, audio.wavFile)
+                val uploadFile = compressed ?: audio.wavFile
+                val uploadMime = if (compressed != null) AacEncoder.MIME_TYPE else "audio/wav"
+
                 // Upload cloud audio in background
-                launch { runCatching { repository.syncAudioFileToCloud(user.uid, recId, audio.wavFile) } }
+                launch {
+                    runCatching { repository.syncAudioFileToCloud(user.uid, recId, uploadFile, uploadMime) }
+                        .onSuccess { synced ->
+                            if (!synced) {
+                                _uiState.update {
+                                    it.copy(bannerMessage = "This recording is too long to sync its audio. It stays on this phone.")
+                                }
+                            }
+                        }
+                        .onFailure { err ->
+                            _uiState.update { it.copy(bannerMessage = "Audio sync failed: ${err.message}") }
+                        }
+                }
 
                 val result = apiClient.transcribeFile(
-                    wavFile = audio.wavFile,
+                    audioFile = uploadFile,
+                    mimeType = uploadMime,
                     languageMode = langMode,
                     durationSec = audio.durationSec,
                     recorderUserName = user.displayName.orEmpty(),
@@ -287,9 +308,24 @@ class RecordarViewModel(application: Application) : AndroidViewModel(application
         }
         val uid = _uiState.value.user?.uid ?: return
         viewModelScope.launch {
-            val file = repository.ensureLocalAudioFile(uid, recording)
+            val file = runCatching { repository.ensureLocalAudioFile(uid, recording) }
+                .onFailure { err ->
+                    _uiState.update { it.copy(bannerMessage = "Could not download audio: ${err.message}") }
+                }
+                .getOrNull()
             if (file != null) {
-                playback.load(recording.id, file, recording.waveform, recording.durationSec)
+                runCatching { playback.load(recording.id, file, recording.waveform, recording.durationSec) }
+                    .onFailure { err ->
+                        _uiState.update { it.copy(bannerMessage = "Could not play this audio: ${err.message}") }
+                    }
+            } else if (!recording.hasCloudAudio || recording.audioChunkCount <= 0) {
+                playback.releasePlayer()
+                _uiState.update {
+                    it.copy(
+                        bannerMessage = "No audio to play here. This recording's audio was never uploaded " +
+                            "(it is still only on the device that recorded it)."
+                    )
+                }
             }
         }
     }
@@ -413,9 +449,53 @@ class RecordarViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    suspend fun resolveAudioFileForSharing(recording: RecordingDoc): File? {
+    private fun shareBaseName(title: String): String =
+        title.replace(Regex("[\\\\/:*?\"<>|\\n\\r\\t]"), " ").trim().take(60).ifBlank { "Recordar recording" }
+
+    /** Compressed, correctly named audio file plus its MIME type, or null (with a banner) if there is none. */
+    suspend fun resolveAudioFileForSharing(recording: RecordingDoc): Pair<File, String>? {
         val uid = _uiState.value.user?.uid ?: return null
-        return repository.ensureLocalAudioFile(uid, recording)
+        val audio = runCatching { repository.shareableAudioFile(uid, recording, shareBaseName(recording.title)) }
+            .onFailure { err ->
+                _uiState.update { it.copy(bannerMessage = "Could not prepare the audio: ${err.message}") }
+            }
+            .getOrNull()
+        if (audio == null && _uiState.value.bannerMessage == null) {
+            _uiState.update { it.copy(bannerMessage = "This recording has no audio on this phone or in the cloud to share.") }
+        }
+        return audio
+    }
+
+    fun shareLinkUrl(shareId: String): String =
+        BuildConfig.RECORDAR_API_BASE_URL.trimEnd('/') + "/?share=" + shareId
+
+    /** Returns the public web link for a recording, creating it (with audio when available) on first use. */
+    suspend fun resolveShareLink(recording: RecordingDoc): String? {
+        val uid = _uiState.value.user?.uid ?: return null
+        if (recording.shareId.isNotBlank()) return shareLinkUrl(recording.shareId)
+        return try {
+            val audio = runCatching {
+                repository.shareableAudioFile(uid, recording, shareBaseName(recording.title))
+            }.getOrNull()
+            val shareId = repository.publishSharedRecording(uid, recording, audio)
+            if (audio == null) {
+                _uiState.update { it.copy(bannerMessage = "Link created without audio: no audio was available for this recording.") }
+            }
+            shareLinkUrl(shareId)
+        } catch (err: Exception) {
+            _uiState.update { it.copy(bannerMessage = "Could not create the link: ${err.message}") }
+            null
+        }
+    }
+
+    fun revokeShareLink(recording: RecordingDoc) {
+        val uid = _uiState.value.user?.uid ?: return
+        if (recording.shareId.isBlank()) return
+        viewModelScope.launch {
+            runCatching { repository.revokeSharedRecording(uid, recording.id, recording.shareId) }
+                .onSuccess { _uiState.update { it.copy(bannerMessage = "Public link removed.") } }
+                .onFailure { err -> _uiState.update { it.copy(bannerMessage = "Could not remove the link: ${err.message}") } }
+        }
     }
 
     fun deleteRecording(recording: RecordingDoc) {

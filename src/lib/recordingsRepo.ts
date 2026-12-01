@@ -339,8 +339,8 @@ export async function loadRecordingAudioBlob(
   try {
     const q = query(
       collection(db, 'users', uid, 'recordings', recording.id, 'audioChunks'),
-      where('ownerId', '==', uid),
-      orderBy('chunkIndex', 'asc')
+      // Sorted below in code; ordering in the query would need a composite index
+      where('ownerId', '==', uid)
     );
     const snap = await getDocs(q);
     if (snap.empty) return null;

@@ -244,12 +244,21 @@ private fun RecordarAppHost(
                     onToggleActionItem = { itemId -> viewModel.toggleActionItemDone(rec.id, itemId) },
                     onShareAudio = {
                         scope.launch {
-                            val file = viewModel.resolveAudioFileForSharing(rec)
-                            if (file != null) {
-                                ShareHelper.shareAudioFile(activity, file, rec.title)
+                            val audio = viewModel.resolveAudioFileForSharing(rec)
+                            if (audio != null) {
+                                ShareHelper.shareAudioFile(activity, audio.first, rec.title, audio.second)
                             }
                         }
                     },
+                    onShareLink = {
+                        scope.launch {
+                            val url = viewModel.resolveShareLink(rec)
+                            if (url != null) {
+                                ShareHelper.shareText(activity, rec.title, url)
+                            }
+                        }
+                    },
+                    onRevokeLink = { viewModel.revokeShareLink(rec) },
                     onShareText = { subject, text ->
                         ShareHelper.shareText(activity, subject, text)
                     },

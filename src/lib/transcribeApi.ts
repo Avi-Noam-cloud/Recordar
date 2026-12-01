@@ -9,6 +9,49 @@ export interface SpeakerNameMatch {
   evidence: string;
 }
 
+/** Largest audio sent inline in one request (the server accepts ~18MB). */
+const INLINE_AUDIO_MAX_BYTES = 17 * 1024 * 1024;
+const SKIP_BROWSER_DECODE_BYTES = 60 * 1024 * 1024;
+const UPLOAD_PART_BYTES = 8 * 1024 * 1024;
+
+/**
+ * Sends audio that is too big for a single request in 8MB parts through the server's
+ * upload relay, and returns the reference the transcription endpoint accepts.
+ */
+async function uploadLargeAudio(blob: Blob, mimeType: string): Promise<string> {
+  const startResp = await fetch('/api/upload/start', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ mimeType, sizeBytes: blob.size }),
+  });
+  const startData = await startResp.json().catch(() => ({}));
+  if (!startResp.ok || !startData.uploadToken) {
+    throw new Error(startData.error || `Could not start audio upload (${startResp.status})`);
+  }
+  const token = encodeURIComponent(String(startData.uploadToken));
+
+  let fileUri = '';
+  for (let offset = 0; offset < blob.size; offset += UPLOAD_PART_BYTES) {
+    const end = Math.min(offset + UPLOAD_PART_BYTES, blob.size);
+    const isFinal = end >= blob.size;
+    const partResp = await fetch(
+      `/api/upload/part?token=${token}&offset=${offset}${isFinal ? '&final=1' : ''}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/octet-stream' },
+        body: blob.slice(offset, end),
+      }
+    );
+    const partData = await partResp.json().catch(() => ({}));
+    if (!partResp.ok) {
+      throw new Error(partData.error || `Audio upload failed (${partResp.status})`);
+    }
+    if (isFinal) fileUri = String(partData.fileUri || '');
+  }
+  if (!fileUri) throw new Error('Audio upload did not complete.');
+  return fileUri;
+}
+
 export async function transcribeAudioBlob(params: {
   blob: Blob;
   mimeType: string;
@@ -22,7 +65,9 @@ export async function transcribeAudioBlob(params: {
   let uploadMime = params.mimeType || params.blob.type || 'audio/webm';
   let durationSec = params.durationSec;
 
-  const converted = await convertBlobToWav16k(params.blob);
+  // Very large files are not decoded in the browser (decoding hours of audio can exhaust memory)
+  const converted =
+    params.blob.size <= SKIP_BROWSER_DECODE_BYTES ? await convertBlobToWav16k(params.blob) : null;
   if (converted) {
     if (converted.peakAmplitude < 0.001) {
       throw new Error(
@@ -36,13 +81,17 @@ export async function transcribeAudioBlob(params: {
     }
   }
 
-  const audioBase64 = await blobToBase64(uploadBlob);
+  // Audio over the inline limit goes through the chunked upload relay instead of one big request
+  const isLarge = uploadBlob.size > INLINE_AUDIO_MAX_BYTES;
+  const fileUri = isLarge ? await uploadLargeAudio(uploadBlob, uploadMime) : undefined;
+  const audioBase64 = isLarge ? undefined : await blobToBase64(uploadBlob);
 
   const response = await fetch('/api/transcribe', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       audioBase64,
+      fileUri,
       mimeType: uploadMime,
       languageMode: params.languageMode,
       durationSec,

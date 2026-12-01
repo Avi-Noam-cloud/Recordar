@@ -92,16 +92,17 @@ class RecordarApiClient(
     )
 
     suspend fun transcribeFile(
-        wavFile: File,
+        audioFile: File,
+        mimeType: String,
         languageMode: LanguageMode,
         durationSec: Double,
         recorderUserName: String,
         expectedParticipants: List<String>,
     ): TranscriptionResult = withContext(Dispatchers.IO) {
-        val b64 = Base64.encodeToString(wavFile.readBytes(), Base64.NO_WRAP)
+        val b64 = Base64.encodeToString(audioFile.readBytes(), Base64.NO_WRAP)
         val payload = TranscribeRequest(
             audioBase64 = b64,
-            mimeType = "audio/wav",
+            mimeType = mimeType,
             languageMode = languageMode.wireValue,
             durationSec = durationSec,
             recorderUserName = recorderUserName,

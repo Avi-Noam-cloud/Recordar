@@ -57,7 +57,7 @@ import {
   type Speaker,
   type TranscriptSegment,
 } from '../types';
-import { loadRecordingAudioBlob } from '../lib/recordingsRepo';
+import { loadRecordingAudioBlob, syncAudioToCloud } from '../lib/recordingsRepo';
 import {
   extractActionItems,
   identifySpeakers,
@@ -65,6 +65,9 @@ import {
   type ActionItemsBundle,
   type SpeakerNameMatch,
 } from '../lib/transcribeApi';
+
+// Recordings whose audio upload was already attempted in this session (avoids repeat uploads)
+const cloudBackfillAttempted = new Set<string>();
 import { detectCurrentLocationLabel } from '../lib/audioEditing';
 import {
   buildShareText,
@@ -333,6 +336,14 @@ export const RecordingDetail: React.FC<RecordingDetailProps> = ({
           createdUrl = URL.createObjectURL(blob);
           setAudioBlob(blob);
           setAudioUrl(createdUrl);
+          // Audio that exists only on this device (recorded offline, or before the cloud
+          // limit was raised) is uploaded once so other devices can play it.
+          if (!recording.hasCloudAudio && !cloudBackfillAttempted.has(recording.id) && navigator.onLine) {
+            cloudBackfillAttempted.add(recording.id);
+            syncAudioToCloud(uid, recording.id, blob).catch((err) => {
+              console.error('Cloud audio backfill failed:', err);
+            });
+          }
         }
       })
       .catch((err) => {

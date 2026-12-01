@@ -15,7 +15,7 @@ object ShareHelper {
         context.startActivity(Intent.createChooser(intent, chooserTitle))
     }
 
-    fun shareAudioFile(context: Context, audioFile: File, title: String) {
+    fun shareAudioFile(context: Context, audioFile: File, title: String, mimeType: String = "audio/*") {
         if (!audioFile.exists()) return
         val uri = FileProvider.getUriForFile(
             context,
@@ -23,7 +23,8 @@ object ShareHelper {
             audioFile,
         )
         val intent = Intent(Intent.ACTION_SEND).apply {
-            type = "audio/wav"
+            type = mimeType
+            clipData = android.content.ClipData.newRawUri(title, uri)
             putExtra(Intent.EXTRA_SUBJECT, title)
             putExtra(Intent.EXTRA_STREAM, uri)
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

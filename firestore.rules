@@ -128,7 +128,7 @@ service cloud.firestore {
         && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 43200
         && data.audioMimeType is string && data.audioMimeType.size() <= 64
         && data.hasCloudAudio is bool
-        && data.audioChunkCount is int && data.audioChunkCount >= 0 && data.audioChunkCount <= 30
+        && data.audioChunkCount is int && data.audioChunkCount >= 0 && data.audioChunkCount <= 240
         && data.waveform is list && data.waveform.size() <= 160
         && (data.waveform.size() == 0 || data.waveform[0] is number)
         && data.speakers is list && data.speakers.size() <= 20
@@ -172,7 +172,7 @@ service cloud.firestore {
         && data.ownerId == userId
         && isValidId(data.recordingId)
         && data.recordingId == recordingId
-        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 29
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 239
         && data.data is string && data.data.size() >= 1 && data.data.size() <= 350000
         && data.createdAt is timestamp;
     }
@@ -227,7 +227,7 @@ service cloud.firestore {
         && data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 43200
         && data.audioMimeType is string && data.audioMimeType.size() <= 64
         && data.hasCloudAudio is bool
-        && data.audioChunkCount is int && data.audioChunkCount >= 0 && data.audioChunkCount <= 30
+        && data.audioChunkCount is int && data.audioChunkCount >= 0 && data.audioChunkCount <= 240
         && data.waveform is list && data.waveform.size() <= 160
         && (data.waveform.size() == 0 || data.waveform[0] is number)
         && data.speakers is list && data.speakers.size() <= 20
@@ -264,7 +264,7 @@ service cloud.firestore {
         && data.ownerId == request.auth.uid
         && isValidId(data.shareId)
         && data.shareId == shareId
-        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 29
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 239
         && data.data is string && data.data.size() >= 1 && data.data.size() <= 350000
         && data.createdAt is timestamp;
     }
