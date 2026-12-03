@@ -234,6 +234,7 @@ private fun RecordarAppHost(
                     onBack = { viewModel.selectRecording(null) },
                     onToggleStar = { viewModel.toggleStar(rec) },
                     onDelete = { viewModel.deleteRecording(rec) },
+                    onRetryTranscription = { viewModel.retryTranscription(rec) },
                     onTogglePlay = { viewModel.playback.togglePlayPause() },
                     onSeekTo = { viewModel.playback.seekTo(it) },
                     onSeekBy = { viewModel.playback.seekBy(it) },

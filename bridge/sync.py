@@ -116,18 +116,37 @@ def handle(rec: dict, state: dict, dry: bool = False) -> str:
 
 
 def sweep(state: dict) -> None:
-    for rec in store.list_recordings(limit=30):
-        if rec["id"] in state["done"]:
+    """Asks only for recordings changed since the last sweep, so a quiet poll reads almost nothing.
+
+    The earlier version re-read the newest 30 recordings in full, transcripts included, every two
+    minutes. That alone used up the database's free daily read allowance and broke the app.
+    """
+    cursor = datetime.fromisoformat(state.get("cursor") or state["started_at"])
+    todo = [rid for rid in state.get("retry", []) if rid not in state["done"]]
+    for brief in store.changed_since(cursor):
+        value = brief.get("updatedAtValue")
+        if value is not None and value > cursor:
+            cursor = value
+        if brief["id"] in state["done"] or brief["id"] in todo:
             continue
-        if rec.get("status") != "ready" or not rec.get("segments"):
-            continue  # still transcribing, failed, or empty
-        if rec.get("createdAtIso", "") < state["started_at"]:
+        if brief.get("status") != "ready":
+            continue  # still transcribing or failed: it shows up again when it changes
+        if brief.get("createdAtIso", "") < state["started_at"]:
             continue  # older than the bridge: never filed automatically
+        todo.append(brief["id"])
+    state["cursor"] = cursor.isoformat()
+    retry = []
+    for rid in todo:
         try:
-            log(f"{rec['id']} \"{rec.get('title', '')}\": {handle(rec, state)}")
-        except Exception as err:  # keep going; retried on the next sweep
-            log(f"{rec['id']}: failed: {err}")
-        save_state(state)
+            rec = store.get_recording(rid)
+            if not rec or rec.get("status") != "ready" or not rec.get("segments"):
+                continue
+            log(f"{rid} \"{rec.get('title', '')}\": {handle(rec, state)}")
+        except Exception as err:  # tried again on the next sweep
+            log(f"{rid}: failed: {err}")
+            retry.append(rid)
+    state["retry"] = retry[:20]
+    save_state(state)
 
 
 def main(argv: list[str]) -> int:
@@ -136,7 +155,10 @@ def main(argv: list[str]) -> int:
     if not STATE_PATH.exists():
         save_state(state)
     if cmd == "once":
-        sweep(state)
+        try:
+            sweep(state)
+        except Exception as err:  # one line, not a traceback, when the database is over quota
+            log(f"sweep failed: {str(err)[:160]}")
     elif cmd == "run":
         log(f"watching Recordar for {store.config()['owner_emails']} (uids found: {len(store.owner_uids())})")
         while True:

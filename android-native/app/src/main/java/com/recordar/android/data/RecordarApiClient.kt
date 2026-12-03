@@ -39,7 +39,8 @@ class RecordarApiClient(
 
     @Serializable
     private data class TranscribeRequest(
-        val audioBase64: String,
+        val audioBase64: String? = null,
+        val fileUri: String? = null,
         val mimeType: String,
         val languageMode: String,
         val durationSec: Double,
@@ -100,9 +101,12 @@ class RecordarApiClient(
         recorderUserName: String,
         expectedParticipants: List<String>,
     ): TranscriptionResult = withContext(Dispatchers.IO) {
-        val b64 = Base64.encodeToString(audioFile.readBytes(), Base64.NO_WRAP)
+        // Big files go up in parts and are passed by reference: reading a long recording into
+        // memory to base64 it is what crashed the app on a 100-minute WAV.
+        val large = audioFile.length() > INLINE_AUDIO_MAX_BYTES
         val payload = TranscribeRequest(
-            audioBase64 = b64,
+            audioBase64 = if (large) null else Base64.encodeToString(audioFile.readBytes(), Base64.NO_WRAP),
+            fileUri = if (large) uploadLargeAudio(audioFile, mimeType) else null,
             mimeType = mimeType,
             languageMode = languageMode.wireValue,
             durationSec = durationSec,
@@ -186,6 +190,46 @@ class RecordarApiClient(
         postJson("/api/action-items", json.encodeToString(payload))
     }
 
+    @Serializable
+    private data class UploadStartRequest(val mimeType: String, val sizeBytes: Long)
+
+    @Serializable
+    private data class UploadStartResponse(val uploadToken: String = "")
+
+    @Serializable
+    private data class UploadPartResponse(val fileUri: String = "")
+
+    /** Streams a large audio file to the server in 8 MB parts and returns its file reference. */
+    private fun uploadLargeAudio(audioFile: File, mimeType: String): String {
+        val size = audioFile.length()
+        val start: UploadStartResponse =
+            postJson("/api/upload/start", json.encodeToString(UploadStartRequest(mimeType, size)))
+        if (start.uploadToken.isBlank()) throw IllegalStateException("Could not start the audio upload.")
+        var fileUri = ""
+        java.io.RandomAccessFile(audioFile, "r").use { raf ->
+            val buf = ByteArray(UPLOAD_PART_BYTES)
+            var offset = 0L
+            while (offset < size) {
+                val want = minOf(buf.size.toLong(), size - offset).toInt()
+                raf.seek(offset)
+                raf.readFully(buf, 0, want)
+                val isFinal = offset + want >= size
+                val request = Request.Builder()
+                    .url("$baseUrl/api/upload/part?token=${start.uploadToken}&offset=$offset" + if (isFinal) "&final=1" else "")
+                    .post(buf.toRequestBody(OCTET_MEDIA_TYPE, 0, want))
+                    .build()
+                client.newCall(request).execute().use { response ->
+                    val raw = response.body?.string().orEmpty()
+                    if (!response.isSuccessful) throw RecordarApiException(response.code, raw.take(200))
+                    if (isFinal) fileUri = json.decodeFromString<UploadPartResponse>(raw).fileUri
+                }
+                offset += want
+            }
+        }
+        if (fileUri.isBlank()) throw IllegalStateException("Audio upload did not complete.")
+        return fileUri
+    }
+
     private inline fun <reified T> postJson(path: String, bodyString: String): T {
         val request = Request.Builder()
             .url("$baseUrl$path")
@@ -195,7 +239,7 @@ class RecordarApiClient(
         client.newCall(request).execute().use { response ->
             val raw = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
-                throw IllegalStateException("Recordar API error (${response.code}): ${raw.take(200)}")
+                throw RecordarApiException(response.code, raw.take(200))
             }
             return json.decodeFromString<T>(raw)
         }
@@ -203,5 +247,14 @@ class RecordarApiClient(
 
     companion object {
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val OCTET_MEDIA_TYPE = "application/octet-stream".toMediaType()
+        private const val INLINE_AUDIO_MAX_BYTES = 12L * 1024 * 1024
+        private const val UPLOAD_PART_BYTES = 8 * 1024 * 1024
     }
+}
+
+/** A non-success answer from the Recordar server. 429 means its AI quota is used up for now. */
+class RecordarApiException(val code: Int, detail: String) :
+    IllegalStateException("Recordar API error ($code): $detail") {
+    val isRateLimited: Boolean get() = code == 429
 }

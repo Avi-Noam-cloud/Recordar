@@ -108,7 +108,8 @@ class RecordarRepository(
             "ownerId" to recording.ownerId,
             "title" to recording.title.take(200).ifBlank { "Untitled Recording" },
             "languageMode" to recording.languageMode.wireValue,
-            "detectedLanguage" to recording.detectedLanguage,
+            // The database only accepts these four values; anything else would reject the whole save
+            "detectedLanguage" to recording.detectedLanguage.takeIf { it in setOf("en", "he", "mixed", "unknown") }.orEmpty().ifBlank { "mixed" },
             "durationSec" to recording.durationSec.coerceIn(0.0, 43200.0),
             "audioMimeType" to recording.audioMimeType.take(64),
             "hasCloudAudio" to recording.hasCloudAudio,
@@ -248,8 +249,25 @@ class RecordarRepository(
 
     /** Compresses a WAV recording to AAC for transcription and cloud sync. Null if encoding fails. */
     suspend fun compressForUpload(recordingId: String, wavFile: File): File? = withContext(Dispatchers.IO) {
-        val out = File(context.cacheDir, "upload_${sanitizeId(recordingId)}.m4a")
-        runCatching { AacEncoder.encodeWavToM4a(wavFile, out) }.getOrNull()
+        val out = compressedAudioFile(recordingId)
+        if (out.exists() && out.length() > 1024) return@withContext out
+        runCatching { AacEncoder.encodeWavToM4a(wavFile, out) }
+            .onFailure { android.util.Log.e("RecordarAudio", "compressing $recordingId failed", it) }
+            .getOrNull()
+    }
+
+    /** Where the compressed copy of a recording lives once it has been made. */
+    fun compressedAudioFile(recordingId: String): File =
+        File(context.cacheDir, "upload_${sanitizeId(recordingId)}.m4a")
+
+    /** Every recording of this user, for jobs that run outside the screen (retrying transcription). */
+    suspend fun fetchRecordings(uid: String): List<RecordingDoc> = withContext(Dispatchers.IO) {
+        // Read from the on-device copy that the library screen keeps current. Asking the server
+        // would re-read every transcript and eat into the database's small daily read allowance.
+        val query = db.collection("users").document(uid).collection("recordings").whereEqualTo("ownerId", uid)
+        val snap = runCatching { query.get(com.google.firebase.firestore.Source.CACHE).await() }
+            .getOrNull()?.takeIf { !it.isEmpty } ?: query.get().await()
+        snap.documents.mapNotNull { doc -> runCatching { parseRecordingDoc(doc.id, doc.data.orEmpty()) }.getOrNull() }
     }
 
     /**
@@ -262,6 +280,11 @@ class RecordarRepository(
         audioFile: File,
         mimeType: String,
     ): Boolean = withContext(Dispatchers.IO) {
+        // Decide from the size alone, so an oversized file is never read into memory
+        val rawPerChunk = AUDIO_CHUNK_CHAR_SIZE / 4 * 3
+        if (audioFile.length() > rawPerChunk.toLong() * MAX_CLOUD_AUDIO_CHUNKS) {
+            return@withContext false
+        }
         val base64 = Base64.encodeToString(audioFile.readBytes(), Base64.NO_WRAP)
         val chunks = base64.chunked(AUDIO_CHUNK_CHAR_SIZE)
         if (chunks.isEmpty() || chunks.size > MAX_CLOUD_AUDIO_CHUNKS) {
@@ -345,15 +368,29 @@ class RecordarRepository(
      */
     suspend fun shareableAudioFile(uid: String, recording: RecordingDoc, baseName: String): Pair<File, String>? =
         withContext(Dispatchers.IO) {
-            val local = ensureLocalAudioFile(uid, recording) ?: return@withContext null
             val dir = File(context.cacheDir, "shared").apply { mkdirs() }
+            // The compressed copy made when the recording was saved is ready to send as it is.
+            // Re-encoding a long recording here took minutes with nothing on screen.
+            val ready = compressedAudioFile(recording.id)
+            if (ready.exists() && ready.length() > 1024) {
+                val out = File(dir, "$baseName.m4a")
+                ready.copyTo(out, overwrite = true)
+                return@withContext out to AacEncoder.MIME_TYPE
+            }
+            val local = ensureLocalAudioFile(uid, recording) ?: return@withContext null
             val head = ByteArray(12)
             val read = local.inputStream().use { it.read(head) }
             val isWav = read >= 12 && String(head, 0, 4, Charsets.US_ASCII) == "RIFF"
             if (isWav) {
                 val out = File(dir, "$baseName.m4a")
-                AacEncoder.encodeWavToM4a(local, out)
-                return@withContext out to AacEncoder.MIME_TYPE
+                val encoded = runCatching { AacEncoder.encodeWavToM4a(local, out) }
+                    .onFailure { android.util.Log.e("RecordarAudio", "share encode of ${recording.id} failed", it) }
+                    .isSuccess
+                if (encoded) return@withContext out to AacEncoder.MIME_TYPE
+                // Compression failed: send the original WAV instead of nothing
+                val wav = File(dir, "$baseName.wav")
+                local.copyTo(wav, overwrite = true)
+                return@withContext wav to "audio/wav"
             }
             val isMp4 = read >= 12 && String(head, 4, 4, Charsets.US_ASCII) == "ftyp"
             val isOgg = read >= 4 && String(head, 0, 4, Charsets.US_ASCII) == "OggS"

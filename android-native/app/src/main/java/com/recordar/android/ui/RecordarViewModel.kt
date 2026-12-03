@@ -77,6 +77,9 @@ data class RecordarUiState(
         }
 }
 
+/** Kept as a switch so the live preview can come back if the server ever has room for it. */
+private const val LIVE_TRANSCRIPTION_ENABLED = false
+
 class RecordarViewModel(application: Application) : AndroidViewModel(application) {
     private val auth = FirebaseAuth.getInstance()
     private val repository = RecordarRepository(application)
@@ -122,6 +125,8 @@ class RecordarViewModel(application: Application) : AndroidViewModel(application
         com.recordar.android.calls.CallWatchService.sync(app)
         viewModelScope.launch {
             runCatching { com.recordar.android.calls.CallRecordingProcessor.processPending(app) }
+            // Pick up recordings whose transcript failed earlier
+            com.recordar.android.calls.TranscriptionRecovery.kick(app)
         }
     }
 
@@ -141,6 +146,9 @@ class RecordarViewModel(application: Application) : AndroidViewModel(application
     private fun observeLiveChunks() {
         viewModelScope.launch {
             RecordingForegroundService.liveChunks.collect { chunk ->
+                // Live transcription is off: it sent a request every six seconds of recording and
+                // used up the server's AI allowance. The full transcript is made once, on stop.
+                if (!LIVE_TRANSCRIPTION_ENABLED) return@collect
                 val state = _uiState.value
                 _uiState.update { it.copy(isLiveTranscribing = true) }
                 try {
@@ -304,8 +312,19 @@ class RecordarViewModel(application: Application) : AndroidViewModel(application
                 repository.updateRecordingContent(readyDoc)
                 playback.load(recId, repository.localAudioFile(recId), readyDoc.waveform, readyDoc.durationSec)
             } catch (err: Exception) {
-                repository.updateRecordingContent(draft.copy(status = "error"))
-                _uiState.update { it.copy(bannerMessage = err.message ?: "Transcription failed.") }
+                android.util.Log.e("RecordarRetry", "transcription failed for $recId", err)
+                runCatching { repository.updateRecordingContent(draft.copy(status = "error")) }
+                val busy = (err as? com.recordar.android.data.RecordarApiException)?.isRateLimited == true
+                _uiState.update {
+                    it.copy(
+                        bannerMessage = if (busy) {
+                            "The transcription server is over its limit right now. Your audio is saved and the transcript will be retried automatically."
+                        } else {
+                            "Transcription failed (${err.message}). Your audio is saved and it will be retried automatically."
+                        }
+                    )
+                }
+                com.recordar.android.calls.TranscriptionRecovery.kick(getApplication())
             }
         }
     }
@@ -505,6 +524,26 @@ class RecordarViewModel(application: Application) : AndroidViewModel(application
             runCatching { repository.revokeSharedRecording(uid, recording.id, recording.shareId) }
                 .onSuccess { _uiState.update { it.copy(bannerMessage = "Public link removed.") } }
                 .onFailure { err -> _uiState.update { it.copy(bannerMessage = "Could not remove the link: ${err.message}") } }
+        }
+    }
+
+    /** Manual retry from the recording screen. */
+    fun retryTranscription(recording: RecordingDoc) {
+        val app = getApplication<Application>()
+        _uiState.update { it.copy(bannerMessage = "Retrying transcription…") }
+        viewModelScope.launch {
+            val outcome = com.recordar.android.calls.TranscriptionRecovery.retryOne(app, recording)
+            val message = when (outcome) {
+                com.recordar.android.calls.TranscriptionRecovery.Outcome.DONE -> "Transcript ready."
+                com.recordar.android.calls.TranscriptionRecovery.Outcome.RATE_LIMITED ->
+                    "The transcription server is over its limit right now. It will keep retrying automatically."
+                com.recordar.android.calls.TranscriptionRecovery.Outcome.NO_AUDIO ->
+                    "This recording has no audio on this phone or in the cloud to transcribe."
+                com.recordar.android.calls.TranscriptionRecovery.Outcome.FAILED ->
+                    "Transcription failed again. It will keep retrying automatically."
+            }
+            _uiState.update { it.copy(bannerMessage = message) }
+            com.recordar.android.calls.TranscriptionRecovery.kick(app)
         }
     }
 

@@ -313,6 +313,9 @@ private fun RecordingCard(
                     if (recording.status == "transcribing") {
                         append(" · Transcribing…")
                     }
+                    if (recording.status == "error") {
+                        append(" · Transcript pending")
+                    }
                 },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,

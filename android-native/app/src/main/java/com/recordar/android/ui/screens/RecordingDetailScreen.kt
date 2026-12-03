@@ -26,6 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.AudioFile
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.CheckBoxOutlineBlank
@@ -105,6 +106,7 @@ fun RecordingDetailScreen(
     onBack: () -> Unit,
     onToggleStar: () -> Unit,
     onDelete: () -> Unit,
+    onRetryTranscription: () -> Unit = {},
     onTogglePlay: () -> Unit,
     onSeekTo: (Double) -> Unit,
     onSeekBy: (Double) -> Unit,
@@ -151,6 +153,11 @@ fun RecordingDetailScreen(
                     )
                 },
                 actions = {
+                    if (recording.status == "error") {
+                        IconButton(onClick = onRetryTranscription) {
+                            Icon(Icons.Default.Refresh, contentDescription = "Retry transcription")
+                        }
+                    }
                     IconButton(onClick = { showShareSheet = true }) {
                         Icon(Icons.Default.Share, contentDescription = "Share recording & notes")
                     }

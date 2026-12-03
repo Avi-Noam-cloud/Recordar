@@ -6,5 +6,5 @@
   "todoist_token_file": "/home/claude/recordar-bridge/secrets/todoist_token",
   "todoist_project_id": "",
   "todoist_label": "Claude",
-  "poll_seconds": 120
+  "poll_seconds": 300
 }

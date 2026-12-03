@@ -39,12 +39,23 @@ def owner_uids() -> list[str]:
     """Recordar user ids whose recordings the bridge may read (matched by account email)."""
     global _owner_uids
     if _owner_uids is None:
-        wanted = {e.lower() for e in config()["owner_emails"]}
+        # Looked up once and kept on disk: the database's free tier has a small daily read
+        # allowance, and listing the users on every poll helped use it up.
+        cache = CACHE_DIR / "owner_uids.json"
+        wanted = sorted(e.lower() for e in config()["owner_emails"])
+        if cache.exists():
+            saved = json.loads(cache.read_text())
+            if saved.get("emails") == wanted and saved.get("uids"):
+                _owner_uids = saved["uids"]
+                return _owner_uids
         uids = []
         for snap in db().collection("users").stream():
             email = str((snap.to_dict() or {}).get("email", "")).lower()
             if email in wanted:
                 uids.append(snap.id)
+        if uids:
+            CACHE_DIR.mkdir(parents=True, exist_ok=True)
+            cache.write_text(json.dumps({"emails": wanted, "uids": uids}))
         _owner_uids = uids
     return _owner_uids
 
@@ -65,18 +76,47 @@ def _recording(uid: str, snap) -> dict:
     return d
 
 
-def list_recordings(limit: int = 20) -> list[dict]:
-    """Newest first, across the owner accounts."""
+# Everything a listing shows. Transcripts are left out: they are by far the largest part of a
+# recording and reading them for every listing is what exhausted the free daily read allowance.
+BRIEF_FIELDS = [
+    "title", "createdAt", "updatedAt", "durationSec", "folder", "deviceLabel", "status",
+    "detectedLanguage", "speakers", "summaryBullets", "tags",
+]
+
+
+def list_recordings(limit: int = 20, with_search_text: bool = False) -> list[dict]:
+    """Newest first, across the owner accounts. Summaries only; use get_recording for a transcript."""
     out = []
+    fields = BRIEF_FIELDS + (["searchText"] if with_search_text else [])
     for uid in owner_uids():
         q = (
             db().collection("users").document(uid).collection("recordings")
             .order_by("createdAt", direction=firestore.Query.DESCENDING)
             .limit(limit)
+            .select(fields)
         )
         out.extend(_recording(uid, s) for s in q.stream())
     out.sort(key=lambda r: r.get("createdAtIso", ""), reverse=True)
     return out[:limit]
+
+
+def changed_since(cursor) -> list[dict]:
+    """Recordings created or changed after `cursor` (a datetime), oldest change first, small fields only."""
+    out = []
+    for uid in owner_uids():
+        q = (
+            db().collection("users").document(uid).collection("recordings")
+            .where(filter=firestore.FieldFilter("updatedAt", ">", cursor))
+            .order_by("updatedAt")
+            .limit(50)
+            .select(["title", "status", "createdAt", "updatedAt"])
+        )
+        for s in q.stream():
+            d = _recording(uid, s)
+            d["updatedAtValue"] = (s.to_dict() or {}).get("updatedAt")
+            out.append(d)
+    out.sort(key=lambda r: r.get("updatedAtIso", ""))
+    return out
 
 
 def get_recording(recording_id: str) -> dict | None:

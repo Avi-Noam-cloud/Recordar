@@ -40,7 +40,7 @@ def list_recordings(limit: int = 15, search: str = "") -> list[dict]:
     search: optional text matched against title, summary, tags and transcript (case-insensitive).
     """
     limit = max(1, min(int(limit), 50))
-    recs = store.list_recordings(limit=50 if search else limit)
+    recs = store.list_recordings(limit=50 if search else limit, with_search_text=bool(search))
     if search:
         needle = search.lower()
         recs = [

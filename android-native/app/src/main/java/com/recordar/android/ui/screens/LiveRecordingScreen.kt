@@ -207,7 +207,7 @@ fun LiveRecordingScreen(
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        text = if (isLiveTranscribing) "Transcribing speech…" else "Listening… live English & עברית transcript appears every few seconds.",
+                        text = if (isLiveTranscribing) "Transcribing speech…" else "Recording. The transcript is made when you stop.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

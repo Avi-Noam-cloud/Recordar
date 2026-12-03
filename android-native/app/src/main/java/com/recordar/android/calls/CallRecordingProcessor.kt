@@ -25,6 +25,7 @@ object CallRecordingProcessor {
     private const val HEADER_BYTES = 44L
     private const val MIN_CALL_SECONDS = 3.0
     private val mutex = Mutex()
+    private lateinit var appContext: Context
 
     private enum class Kind(val idPrefix: String, val titlePrefix: String, val folder: String, val deviceLabel: String) {
         CALL("rec_call_", "Call", "Calls", "Android"),
@@ -34,6 +35,7 @@ object CallRecordingProcessor {
     /** Processes every pending call file. Returns how many recordings were created. */
     suspend fun processPending(context: Context): Int = mutex.withLock {
         val user = FirebaseAuth.getInstance().currentUser ?: return@withLock 0
+        appContext = context.applicationContext
         val repository = RecordarRepository(context.applicationContext)
         val apiClient = RecordarApiClient()
         // Empty captures (no audio arrived) are just a WAV header: remove them
@@ -136,6 +138,8 @@ object CallRecordingProcessor {
         } catch (err: Exception) {
             Log.e(TAG, "transcription failed for $recId", err)
             runCatching { repository.updateRecordingContent(draft.copy(status = "error")) }
+            // The audio is saved; the transcript is retried in the background until it works
+            TranscriptionRecovery.kick(appContext)
         }
         true
     }
